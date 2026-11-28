@@ -27,6 +27,12 @@ jobs:
         working-directory: stealthit-electron
         run: npm ci
 
+      - name: Sync version with Git tag
+        working-directory: stealthit-electron
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          npm version $ver --no-git-tag-version --allow-same-version
+
       - name: Run Unit Tests
         working-directory: stealthit-electron
         run: npm test

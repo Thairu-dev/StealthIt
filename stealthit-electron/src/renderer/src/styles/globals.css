@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "highlight.js/styles/github-dark-dimmed.css";
+@import "katex/dist/katex.min.css";
 
 /* ==========================================================================
    StealthIt Unified OKLCH Design Tokens (Matches stealthit-web 1:1)
@@ -315,4 +316,16 @@
 .stealth-prose th {
   background: var(--inset);
   font-weight: 600;
+}
+
+.stealth-prose .katex {
+  font-size: 1.04em;
+  color: inherit;
+}
+
+.stealth-prose .katex-display {
+  margin: 0.5rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
 }

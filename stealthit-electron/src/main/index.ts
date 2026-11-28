@@ -19,7 +19,7 @@ import {
   testProviderConnection,
 } from './providers';
 import { LocalStore } from './storage';
-import { logger } from './logger';
+import { getOsVersionLabel, logger } from './logger';
 import { transcribeAudioChunk } from './stt';
 import { WindowManager } from './windows';
 
@@ -411,6 +411,8 @@ function registerIpcHandlers(): void {
   logger.setAutoSend(Boolean(initSettings.shareBetaLogs));
   logger.info('system', 'StealthIt started', {
     version: app.getVersion(),
+    os: getOsVersionLabel(),
+    arch: process.arch,
     provider: initSettings.activeProvider,
     sttProvider: initSettings.stt.provider,
   });

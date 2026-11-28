@@ -1,9 +1,29 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
+import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import { Check, Copy, ExternalLink } from 'lucide-react';
 import { getBridge } from '../lib/bridge';
+
+/**
+ * Normalizes LaTeX delimiters `\[...\]` and `\(...\)` to `$$...$$` and `$...$`
+ * outside fenced code blocks and inline code spans so remark-math + KaTeX
+ * render all standard LLM math syntax cleanly.
+ */
+function preprocessMath(markdown: string): string {
+  const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return segments
+    .map((segment, index) => {
+      // Odd indices are code blocks / inline code — leave untouched
+      if (index % 2 === 1) return segment;
+      return segment
+        .replace(/\\\[([\s\S]*?)\\\]/g, (_match, expr: string) => `$$${expr}$$`)
+        .replace(/\\\(([\s\S]*?)\\\)/g, (_match, expr: string) => `$${expr}$`);
+    })
+    .join('');
+}
 
 interface MarkdownRendererProps {
   content: string;
@@ -123,17 +143,19 @@ export function MarkdownRenderer({
   content,
   streaming = false,
 }: MarkdownRendererProps): React.JSX.Element {
+  const normalizedContent = useMemo(() => preprocessMath(content), [content]);
+
   return (
     <div className="stealth-prose break-words">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }], rehypeHighlight]}
         components={{
           pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
           a: ({ href, children }) => <StealthLink href={href}>{children}</StealthLink>,
         }}
       >
-        {content}
+        {normalizedContent}
       </ReactMarkdown>
       {streaming && <span className="streaming-caret" aria-hidden="true" />}
     </div>

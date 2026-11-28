@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { release as osRelease } from 'os';
 import {
   appendFileSync,
   existsSync,
@@ -10,6 +11,31 @@ import {
 } from 'fs';
 import { join } from 'path';
 import type { LogCategory, LogEntry, LogLevel } from '@shared/types';
+
+export function formatOsVersion(platform: string, release: string): string {
+  if (platform === 'win32') {
+    const parts = release.split('.').map((n) => parseInt(n, 10));
+    const major = parts[0] ?? 0;
+    const build = parts[2] ?? 0;
+    if (major >= 10 && build >= 22000) {
+      return `Windows 11 (build ${build})`;
+    }
+    if (major >= 10 && build > 0) {
+      return build < 19041
+        ? `Windows 10 (build ${build}, pre-2004)`
+        : `Windows 10 (build ${build})`;
+    }
+    return `Windows (${release})`;
+  }
+  if (platform === 'darwin') {
+    return `macOS (${release})`;
+  }
+  return `${platform} (${release})`;
+}
+
+export function getOsVersionLabel(): string {
+  return formatOsVersion(process.platform, osRelease());
+}
 
 const MAX_MEMORY_ENTRIES = 400;
 const MAX_FILE_BYTES = 512 * 1024; // 512 KB rotation
@@ -64,6 +90,7 @@ class AppLogger {
         body: JSON.stringify({
           appVersion: app.getVersion(),
           platform: process.platform,
+          osVersion: getOsVersionLabel(),
           arch: process.arch,
           source,
           ...(note?.trim() ? { note: note.trim().slice(0, 500) } : {}),

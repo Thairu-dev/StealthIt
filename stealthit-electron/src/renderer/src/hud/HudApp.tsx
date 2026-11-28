@@ -66,6 +66,7 @@ export function HudApp(): React.JSX.Element {
   const bridge = useMemo(() => getBridge(), []);
   const audioEngineRef = useRef<DualAudioEngine | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -224,16 +225,42 @@ export function HudApp(): React.JSX.Element {
     return () => window.clearInterval(timer);
   }, [isListening]);
 
-  // Auto-scroll conversation & live transcript as new lines arrive
+  // Auto-scroll conversation as new messages or streamed tokens arrive
   useEffect(() => {
+    if (!expanded) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages]);
 
+  // When expanding from collapsed state, jump straight to the latest message
   useEffect(() => {
-    if (showTranscript) {
+    if (!expanded) return;
+    let raf2 = 0;
+    const scrollToLatest = (): void => {
+      if (messagesScrollRef.current) {
+        messagesScrollRef.current.scrollTop = messagesScrollRef.current.scrollHeight;
+      } else {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      }
+      if (showTranscript) {
+        transcriptEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      }
+    };
+    const raf1 = requestAnimationFrame(() => {
+      scrollToLatest();
+      // Second frame catches post-animation / ResizeObserver layout
+      raf2 = requestAnimationFrame(scrollToLatest);
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [expanded]);
+
+  useEffect(() => {
+    if (expanded && showTranscript) {
       transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
-  }, [transcript, interimSegments, showTranscript]);
+  }, [transcript, interimSegments, showTranscript, expanded]);
 
   const handleToggleListen = useCallback(async () => {
     setErrorBanner(null);
@@ -1169,6 +1196,7 @@ export function HudApp(): React.JSX.Element {
               {/* Messages Stream (collapses cleanly when only viewing live transcript) */}
               {(messages.length > 0 || !showTranscript) && (
                 <div
+                  ref={messagesScrollRef}
                   className="stealth-scroll min-h-[92px] overflow-y-auto px-3.5 py-3 space-y-3 transition-[max-height] duration-150"
                   style={{
                     maxHeight: tallMode
