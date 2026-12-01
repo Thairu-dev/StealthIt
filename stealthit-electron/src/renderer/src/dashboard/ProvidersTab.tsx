@@ -220,6 +220,28 @@ export function ProvidersTab({
           </label>
         )}
 
+        {/* Fast Mode (Low Thinking) toggle for Google Gemini */}
+        {selected === 'gemini' && (
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--inset)] px-3.5 py-2.5 transition hover:border-[var(--line-strong)]">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--ink)]">
+                Fast Mode (Low Thinking)
+              </div>
+              <div className="text-[11px] text-[var(--ink-2)]">
+                Caps Gemini&apos;s internal thinking time so answers start streaming faster (~1–2s TTFT). Turn off for deep multi-step math or complex coding.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={cfg.fastThinking !== false}
+              onChange={(e) => {
+                void handleUpdateProviderField({ fastThinking: e.target.checked });
+              }}
+              className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
+            />
+          </label>
+        )}
+
         {/* Encrypted API Key input */}
         {meta.requiresKey && (
           <div className="space-y-2">

@@ -16,6 +16,8 @@ const WHISPER_HALLUCINATION_EXACT = new Set([
   'you.',
   'bye',
   'bye.',
+  'bye bye',
+  'bye. bye',
   'goodbye',
   'goodbye.',
   'hmm',
@@ -182,7 +184,7 @@ export async function transcribeAudioChunk(
     }
   } else if (stt.provider === 'local-whisper') {
     endpoint = stt.localUrl || 'http://localhost:8000/v1/audio/transcriptions';
-    model = model || 'Systran/faster-whisper-small';
+    model = model || 'Systran/faster-whisper-base.en';
   } else {
     // Deepgram uses direct WebSocket streaming in renderer; fallback REST if invoked
     const dgKey = store.getSecret('deepgram');

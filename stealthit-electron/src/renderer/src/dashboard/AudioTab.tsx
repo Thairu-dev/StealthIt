@@ -1,8 +1,45 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Lock, Mic, Radio, RefreshCw, Server, Volume2 } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Lock, Mic, Radio, RefreshCw, Server, Volume2 } from 'lucide-react';
 import type { AppSettings, SecretKeyName, SecretStatusMap, STTProviderId } from '@shared/types';
 import { InfoTooltip } from '../components/InfoTooltip';
 import { getBridge } from '../lib/bridge';
+
+function CopyableCommand({ command }: { command: string }): React.JSX.Element {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = (): void => {
+    void navigator.clipboard.writeText(command);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <div className="mt-1 flex items-center justify-between gap-2 rounded-lg border border-[var(--line-soft)] bg-[var(--inset)] px-2.5 py-1.5">
+      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[10.5px] text-[var(--ink)] select-all">
+        {command}
+      </code>
+      <button
+        type="button"
+        onClick={handleCopy}
+        title={copied ? 'Copied!' : 'Copy command'}
+        aria-label={copied ? 'Copied command' : 'Copy command'}
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--field)] px-2 py-1 text-[10px] font-medium text-[var(--ink-2)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+      >
+        {copied ? (
+          <>
+            <Check className="h-3 w-3 text-[var(--green)]" />
+            <span className="text-[var(--green)]">Copied</span>
+          </>
+        ) : (
+          <>
+            <Copy className="h-3 w-3" />
+            <span>Copy</span>
+          </>
+        )}
+      </button>
+    </div>
+  );
+}
 
 interface AudioTabProps {
   settings: AppSettings;
@@ -50,7 +87,7 @@ const STT_OPTIONS: Array<{
     title: 'Google Gemini Audio',
     badge: 'Uses Gemini Key',
     desc: 'Native multimodal audio transcription powered by your saved Google Gemini API key.',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-flash-latest',
     secretKey: 'gemini',
     sharedProviderLabel: 'Google Gemini',
   },
@@ -59,8 +96,18 @@ const STT_OPTIONS: Array<{
     title: 'Local Offline Server',
     badge: '100% Offline',
     desc: 'Send audio to a local transcription server running on your own computer.',
-    defaultModel: 'Systran/faster-whisper-small',
+    defaultModel: 'Systran/faster-whisper-base.en',
   },
+];
+
+const LOCAL_WHISPER_MODELS: Array<{ id: string; label: string }> = [
+  { id: 'Systran/faster-whisper-base.en', label: 'faster-whisper-base.en — Best on CPU (Fast & Accurate, English)' },
+  { id: 'Systran/faster-whisper-tiny.en', label: 'faster-whisper-tiny.en — Ultra-Fast CPU (Older laptops, English)' },
+  { id: 'Systran/faster-whisper-base', label: 'faster-whisper-base — Fast CPU (Multilingual)' },
+  { id: 'Systran/faster-whisper-small.en', label: 'faster-whisper-small.en — Higher Accuracy (Fast CPU / GPU, English)' },
+  { id: 'Systran/faster-whisper-small', label: 'faster-whisper-small — Higher Accuracy (Fast CPU / GPU, Multilingual)' },
+  { id: 'Systran/faster-whisper-medium.en', label: 'faster-whisper-medium.en — GPU Recommended (Heavy on CPU, English)' },
+  { id: 'Systran/faster-whisper-large-v3', label: 'faster-whisper-large-v3 — GPU Only (Highest Accuracy, Multilingual)' },
 ];
 
 export function AudioTab({
@@ -243,24 +290,21 @@ export function AudioTab({
               placeholder="http://localhost:8000/v1/audio/transcriptions"
               className="w-full rounded-xl border border-[var(--line)] bg-[var(--inset)] px-3 py-2 text-xs text-[var(--ink)] focus:border-sky-400/50 focus:outline-none"
             />
-            <div className="space-y-1.5 rounded-xl border border-[var(--line-soft)] bg-[var(--canvas)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-2)]">
+            <div className="space-y-2 rounded-xl border border-[var(--line-soft)] bg-[var(--canvas)] px-3 py-2.5 text-[11px] leading-relaxed text-[var(--ink-2)]">
               <p className="font-medium text-[var(--ink)]">How to start Local Offline Whisper (port 8000)</p>
-              <p>
-                <strong className="text-[var(--ink)]">1. Standalone app (Docker):</strong> run{' '}
-                <code className="select-all rounded bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink)]">
-                  docker run --rm -p 8000:8000 fedirz/faster-whisper-server:latest-cpu
-                </code>
-              </p>
-              <p>
-                <strong className="text-[var(--ink)]">2. From source (Python):</strong> run{' '}
-                <code className="select-all rounded bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink)]">
-                  pip install faster-whisper fastapi uvicorn python-multipart
-                </code>{' '}
-                then{' '}
-                <code className="select-all rounded bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink)]">
-                  npm run whisper:local
-                </code>
-              </p>
+              <div>
+                <p>
+                  <strong className="text-[var(--ink)]">1. Standalone app (Docker):</strong> run:
+                </p>
+                <CopyableCommand command="docker run --rm -p 8000:8000 fedirz/faster-whisper-server:latest-cpu" />
+              </div>
+              <div>
+                <p>
+                  <strong className="text-[var(--ink)]">2. From source (Python):</strong> install once, then start:
+                </p>
+                <CopyableCommand command="pip install faster-whisper fastapi uvicorn python-multipart" />
+                <CopyableCommand command="npm run whisper:local" />
+              </div>
               <p className="text-[10.5px] text-[var(--ink-3)]">
                 Want zero local setup? Switch to <strong>Groq Whisper (Free Tier)</strong>,{' '}
                 <strong>OpenAI Whisper</strong>, or <strong>Google Gemini Audio</strong> above.
@@ -297,7 +341,40 @@ export function AudioTab({
                 </button>
               )}
             </div>
-            {stt.provider === 'gemini-audio' &&
+            {stt.provider === 'local-whisper' ? (
+              <div className="space-y-1.5">
+                <select
+                  value={
+                    LOCAL_WHISPER_MODELS.some((m) => m.id === stt.model)
+                      ? stt.model
+                      : '__custom__'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== '__custom__') {
+                      void updateStt({ model: e.target.value });
+                    }
+                  }}
+                  className="w-full rounded-xl border border-[var(--line)] bg-[var(--inset)] px-3 py-2 text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  {!LOCAL_WHISPER_MODELS.some((m) => m.id === stt.model) && (
+                    <option value="__custom__">{stt.model} (custom)</option>
+                  )}
+                  {LOCAL_WHISPER_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10.5px] leading-snug text-[var(--ink-3)]">
+                  <strong className="text-[var(--ink-2)]">CPU:</strong> use{' '}
+                  <code className="font-mono">base.en</code> (recommended) or{' '}
+                  <code className="font-mono">tiny.en</code>.{' '}
+                  <strong className="text-[var(--ink-2)]">NVIDIA GPU:</strong> use{' '}
+                  <code className="font-mono">small</code>, <code className="font-mono">medium</code>, or{' '}
+                  <code className="font-mono">large-v3</code> with <code className="font-mono">:latest-cuda</code>.
+                </p>
+              </div>
+            ) : stt.provider === 'gemini-audio' &&
             (settings.providers.gemini.cachedModels?.length ?? 0) > 0 ? (
               <select
                 value={

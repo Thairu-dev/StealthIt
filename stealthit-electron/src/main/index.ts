@@ -381,6 +381,7 @@ function registerIpcHandlers(): void {
     const result = await transcribeAudioChunk(store, req);
     const ms = Date.now() - t0;
     const provider = store.getSettings().stt.provider;
+    const slowThresholdMs = provider === 'local-whisper' ? 10000 : 3000;
     if (result.error) {
       logger.error('stt', 'STT transcription error', {
         provider,
@@ -388,7 +389,7 @@ function registerIpcHandlers(): void {
         ms,
         error: result.error.slice(0, 180),
       });
-    } else if (ms > 3000) {
+    } else if (ms > slowThresholdMs) {
       logger.warn('stt', 'Slow STT transcription', {
         provider,
         speaker: req.speaker,

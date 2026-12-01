@@ -69,13 +69,6 @@ export const QUICK_ACTIONS: QuickAction[] = [
       'Based on the recent conversation transcript and current context, give me the sharpest, most natural response I can say right now. Lead with a direct 1-2 sentence spoken answer, followed by 2-3 brief supporting bullets if helpful.',
   },
   {
-    id: 'analyze-screen',
-    label: 'Analyze screen',
-    shortLabel: 'Screen',
-    includeScreenshot: true,
-    prompt: DEFAULT_SCREEN_CAPTURE_PROMPT,
-  },
-  {
     id: 'follow-up',
     label: 'Follow-up questions',
     shortLabel: 'Follow-up',
@@ -108,6 +101,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
       id: 'gemini',
       model: 'gemini-flash-latest',
       baseUrl: 'https://generativelanguage.googleapis.com',
+      fastThinking: true,
     },
     openrouter: {
       id: 'openrouter',

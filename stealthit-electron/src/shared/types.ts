@@ -58,6 +58,8 @@ export interface ProviderConfig {
   model: string;
   baseUrl?: string;
   useCustomBaseUrl?: boolean;
+  /** Gemini: reduces internal thinking budget/level for noticeably faster TTFT */
+  fastThinking?: boolean;
   cachedModels?: string[];
 }
 

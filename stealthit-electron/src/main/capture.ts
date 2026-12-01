@@ -1,7 +1,10 @@
 import { BrowserWindow, desktopCapturer, screen, type Display, type NativeImage } from 'electron';
 import type { CaptureRegionBounds, CaptureResult } from '@shared/types';
 
-const MAX_OUTPUT_WIDTH = 1920;
+const MAX_FULLSCREEN_WIDTH = 1440;
+const MAX_REGION_WIDTH = 1920;
+const FULLSCREEN_JPEG_QUALITY = 80;
+const REGION_JPEG_QUALITY = 85;
 
 async function grabDisplay(display: Display, maxWidth: number): Promise<{ image: NativeImage; label: string }> {
   const scale = display.scaleFactor || 1;
@@ -22,10 +25,10 @@ async function grabDisplay(display: Display, maxWidth: number): Promise<{ image:
   return { image: matched.thumbnail, label: matched.name || 'Primary Display' };
 }
 
-function toResult(image: NativeImage, label: string): CaptureResult {
+function toResult(image: NativeImage, label: string, quality: number): CaptureResult {
   const size = image.getSize();
   return {
-    dataUrl: `data:image/jpeg;base64,${image.toJPEG(86).toString('base64')}`,
+    dataUrl: `data:image/jpeg;base64,${image.toJPEG(quality).toString('base64')}`,
     width: size.width,
     height: size.height,
     displayLabel: label,
@@ -44,8 +47,8 @@ export async function captureActiveScreen(
   region?: CaptureRegionBounds | null
 ): Promise<CaptureResult> {
   if (!region) {
-    const { image, label } = await grabDisplay(activeDisplay(), MAX_OUTPUT_WIDTH);
-    return toResult(image, label);
+    const { image, label } = await grabDisplay(activeDisplay(), MAX_FULLSCREEN_WIDTH);
+    return toResult(image, label, FULLSCREEN_JPEG_QUALITY);
   }
 
   const allDisplays = screen.getAllDisplays();
@@ -68,10 +71,10 @@ export async function captureActiveScreen(
   crop.height = Math.max(1, Math.min(crop.height, imgSize.height - crop.y));
 
   let cropped = image.crop(crop);
-  if (crop.width > MAX_OUTPUT_WIDTH) {
-    cropped = cropped.resize({ width: MAX_OUTPUT_WIDTH, quality: 'best' });
+  if (crop.width > MAX_REGION_WIDTH) {
+    cropped = cropped.resize({ width: MAX_REGION_WIDTH, quality: 'best' });
   }
-  return toResult(cropped, `${label} (saved area)`);
+  return toResult(cropped, `${label} (saved area)`, REGION_JPEG_QUALITY);
 }
 
 /** Grabs a full-resolution frozen frame of the active display (used for one-time region picking). */

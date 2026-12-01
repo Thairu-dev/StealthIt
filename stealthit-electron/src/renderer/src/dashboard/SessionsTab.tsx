@@ -226,12 +226,9 @@ function TranscriptView({ transcript }: { transcript: TranscriptSegment[] }): Re
         if (!isThem) {
           return (
             <div key={`${g.start}-${idx}`} className="flex flex-col items-end gap-1 pl-16">
-              <div className="flex items-center gap-2 text-[11px]">
-                <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-3)]">{formatClock(g.start)}</span>
-                <span className="font-semibold" style={{ color: 'var(--green)' }}>
-                  Me
-                </span>
-              </div>
+              <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-3)]">
+                {formatClock(g.start)}
+              </span>
               <div className="max-w-full rounded-[12px] bg-[var(--field)] px-3 py-1.5 text-[13px] leading-relaxed text-[var(--ink)] select-text">
                 {g.lines.map((l) => l.text).join(' ')}
               </div>
@@ -240,12 +237,9 @@ function TranscriptView({ transcript }: { transcript: TranscriptSegment[] }): Re
         }
         return (
           <div key={`${g.start}-${idx}`} className="flex flex-col items-start gap-0.5 pr-12">
-            <div className="flex items-center gap-2 text-[11.5px]">
-              <span className="font-semibold" style={{ color: 'var(--accent-ink)' }}>
-                Them
-              </span>
-              <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-3)]">{formatClock(g.start)}</span>
-            </div>
+            <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-3)]">
+              {formatClock(g.start)}
+            </span>
             <p className="text-[13px] leading-relaxed text-[var(--ink)] select-text">
               {g.lines.map((l) => l.text).join(' ')}
             </p>

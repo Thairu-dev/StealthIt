@@ -274,6 +274,21 @@ export async function streamAIResponse(params: {
       };
     });
 
+    const modelLower = config.model.toLowerCase();
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.4,
+    };
+    if (config.fastThinking !== false) {
+      if (modelLower.includes('gemini-3')) {
+        generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+      } else if (
+        modelLower.includes('gemini-2.5') ||
+        modelLower.includes('-latest')
+      ) {
+        generationConfig.thinkingConfig = { thinkingBudget: 256 };
+      }
+    }
+
     const url = `${baseUrl}/v1beta/models/${encodeURIComponent(config.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey ?? '')}`;
     const res = await fetch(url, {
       method: 'POST',
@@ -284,9 +299,7 @@ export async function streamAIResponse(params: {
           parts: [{ text: assembled.systemPrompt }],
         },
         contents,
-        generationConfig: {
-          temperature: 0.4,
-        },
+        generationConfig,
       }),
     });
 

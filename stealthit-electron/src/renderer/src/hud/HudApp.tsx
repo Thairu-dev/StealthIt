@@ -10,6 +10,7 @@ import {
   FileText,
   Ghost,
   GripVertical,
+  History,
   Maximize2,
   Mic,
   Minimize2,
@@ -17,6 +18,7 @@ import {
   Pencil,
   Plus,
   RotateCw,
+  Search,
   Send,
   Settings,
   ShieldCheck,
@@ -62,13 +64,40 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+/**
+ * Stitches two consecutive transcript chunks from the same speaker cleanly:
+ * - Strips trailing ellipsis ("...") from chunk-boundary cuts
+ * - Deduplicates 1-2 repeated seam words (e.g. "more practice" + "practice and tips")
+ */
+function stitchTranscriptText(prevText: string, nextText: string): string {
+  const a = prevText.trim().replace(/\.{3,}$/, '').trim();
+  const b = nextText.trim();
+  if (!a) return b;
+  if (!b) return a;
+
+  const aWords = a.split(/\s+/);
+  const bWords = b.split(/\s+/);
+  const norm = (w: string): string => w.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  // Check 2-word then 1-word overlap at the boundary
+  for (const overlap of [2, 1]) {
+    if (aWords.length >= overlap && bWords.length >= overlap) {
+      const tail = aWords.slice(-overlap).map(norm).join(' ');
+      const head = bWords.slice(0, overlap).map(norm).join(' ');
+      if (tail && tail === head) {
+        return `${a} ${bWords.slice(overlap).join(' ')}`.trim();
+      }
+    }
+  }
+  return `${a} ${b}`.trim();
+}
+
 export function HudApp(): React.JSX.Element {
   const bridge = useMemo(() => getBridge(), []);
   const audioEngineRef = useRef<DualAudioEngine | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -94,6 +123,10 @@ export function HudApp(): React.JSX.Element {
   const [expanded, setExpanded] = useState(false);
   const [tallMode, setTallMode] = useState(false);
   const [showTranscript, setShowTranscript] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historySessions, setHistorySessions] = useState<SessionRecord[]>([]);
+  const [historySearch, setHistorySearch] = useState('');
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [fetchingHudModels, setFetchingHudModels] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
@@ -202,6 +235,7 @@ export function HudApp(): React.JSX.Element {
     expanded,
     tallMode,
     showTranscript,
+    showHistory,
     showModelPicker,
     messages.length,
     pendingScreenshot,
@@ -225,13 +259,13 @@ export function HudApp(): React.JSX.Element {
     return () => window.clearInterval(timer);
   }, [isListening]);
 
-  // Auto-scroll conversation as new messages or streamed tokens arrive
+  // Auto-scroll unified conversation & live transcript as new items arrive
   useEffect(() => {
     if (!expanded) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages]);
+  }, [messages, transcript, interimSegments]);
 
-  // When expanding from collapsed state, jump straight to the latest message
+  // When expanding from collapsed state, jump straight to the latest message/transcript line
   useEffect(() => {
     if (!expanded) return;
     let raf2 = 0;
@@ -240,9 +274,6 @@ export function HudApp(): React.JSX.Element {
         messagesScrollRef.current.scrollTop = messagesScrollRef.current.scrollHeight;
       } else {
         messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
-      }
-      if (showTranscript) {
-        transcriptEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
       }
     };
     const raf1 = requestAnimationFrame(() => {
@@ -255,12 +286,6 @@ export function HudApp(): React.JSX.Element {
       cancelAnimationFrame(raf2);
     };
   }, [expanded]);
-
-  useEffect(() => {
-    if (expanded && showTranscript) {
-      transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }
-  }, [transcript, interimSegments, showTranscript, expanded]);
 
   const handleToggleListen = useCallback(async () => {
     setErrorBanner(null);
@@ -304,7 +329,16 @@ export function HudApp(): React.JSX.Element {
               if (wa.size === 0 || wb.size === 0) return false;
               let shared = 0;
               for (const w of wa) {
-                if (wb.has(w)) shared++;
+                if (wb.has(w)) {
+                  shared++;
+                } else if (w.length >= 4) {
+                  for (const bw of wb) {
+                    if (bw.length >= 4 && (bw.startsWith(w) || w.startsWith(bw))) {
+                      shared++;
+                      break;
+                    }
+                  }
+                }
               }
               return shared >= Math.min(3, Math.min(wa.size, wb.size));
             };
@@ -333,18 +367,20 @@ export function HudApp(): React.JSX.Element {
               );
             }
 
-            // Merge consecutive segments from the same speaker within 14s so speech
-            // reads as one clean flowing paragraph instead of fragmented mini-sentences.
+            // Merge consecutive segments from the same speaker within 30s into one coherent
+            // paragraph — unless an AI/user chat message happened in between.
             const last = working[working.length - 1];
+            const lastMsgTs = messagesRef.current[messagesRef.current.length - 1]?.timestamp ?? 0;
+            const interruptedByChat = last ? lastMsgTs > last.timestamp : false;
             if (
               last &&
               last.speaker === seg.speaker &&
-              seg.timestamp - last.timestamp < 14000
+              !interruptedByChat &&
+              seg.timestamp - last.timestamp < 30000
             ) {
               working[working.length - 1] = {
                 ...last,
-                text: `${last.text.trim()} ${seg.text.trim()}`.trim(),
-                timestamp: seg.timestamp,
+                text: stitchTranscriptText(last.text, seg.text),
               };
             } else {
               working.push(seg);
@@ -422,6 +458,7 @@ export function HudApp(): React.JSX.Element {
       }
 
       setExpanded(true);
+      setShowHistory(false);
       setErrorBanner(null);
       setEditingMsgId(null);
 
@@ -482,21 +519,22 @@ export function HudApp(): React.JSX.Element {
           ? `${cleanPrompt} [${filesToSend.map((f) => f.name).join(', ')}]`
           : cleanPrompt);
 
+      const turnNow = Date.now();
       const userMsg: ChatMessage = {
         id: makeId('user'),
         role: 'user',
         content: userLabel,
-        timestamp: Date.now(),
+        timestamp: turnNow,
         hasScreenshot: Boolean(opts.screenshotDataUrl),
         quickAction: opts.quickActionLabel,
       };
       const assistantMsgId = makeId('assistant');
-      streamStartedAtRef.current = Date.now();
+      streamStartedAtRef.current = turnNow;
       const assistantPlaceholder: ChatMessage = {
         id: assistantMsgId,
         role: 'assistant',
         content: '',
-        timestamp: Date.now(),
+        timestamp: turnNow + 1,
         thinkingSteps: steps,
       };
 
@@ -597,6 +635,7 @@ export function HudApp(): React.JSX.Element {
     setAudioLevel(0);
     setAudioStatus('');
     setShowTranscript(false);
+    setShowHistory(false);
     setStreamingRequestId(null);
     setStreamingMessageId(null);
     setMessages([]);
@@ -608,6 +647,73 @@ export function HudApp(): React.JSX.Element {
     setSessionId(makeId('session'));
     setSessionCreatedAt(Date.now());
   }, [bridge]);
+
+  const handleToggleHistory = useCallback(() => {
+    setShowHistory((prev) => {
+      const next = !prev;
+      if (next) {
+        setLoadingHistory(true);
+        setHistorySearch('');
+        void bridge
+          .getSessions()
+          .then((list) => {
+            setHistorySessions(
+              [...list].sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))
+            );
+          })
+          .finally(() => setLoadingHistory(false));
+      }
+      return next;
+    });
+  }, [bridge]);
+
+  const handleResumeSession = useCallback(
+    (session: SessionRecord) => {
+      if (streamingReqIdRef.current) {
+        void bridge.abortAI(streamingReqIdRef.current);
+      }
+      if (audioEngineRef.current?.isRunning()) {
+        audioEngineRef.current.stop();
+      }
+      setIsListening(false);
+      setAudioLevel(0);
+      setAudioStatus('');
+      setStreamingRequestId(null);
+      setStreamingMessageId(null);
+      setErrorBanner(null);
+      setPendingScreenshot(null);
+      setAttachedFiles([]);
+      setEditingMsgId(null);
+      setInterimSegments({});
+
+      setSessionId(session.id);
+      setSessionCreatedAt(session.createdAt);
+      setMessages(session.messages ?? []);
+      setTranscript(session.transcript ?? []);
+      setShowTranscript((session.transcript?.length ?? 0) > 0);
+      setShowHistory(false);
+      setExpanded(true);
+
+      requestAnimationFrame(() => {
+        if (messagesScrollRef.current) {
+          messagesScrollRef.current.scrollTop = messagesScrollRef.current.scrollHeight;
+        }
+        inputRef.current?.focus();
+      });
+    },
+    [bridge]
+  );
+
+  const filteredHistorySessions = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return historySessions;
+    return historySessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.messages.some((m) => m.content.toLowerCase().includes(q)) ||
+        s.transcript.some((t) => t.text.toLowerCase().includes(q))
+    );
+  }, [historySessions, historySearch]);
 
   const handleNewSessionRef = useRef(handleNewSession);
   handleNewSessionRef.current = handleNewSession;
@@ -790,10 +896,49 @@ export function HudApp(): React.JSX.Element {
     modelSearch,
   ]);
 
-  const liveTranscriptPreview = useMemo(() => {
-    const interims = Object.values(interimSegments);
-    return [...transcript.slice(-40), ...interims];
-  }, [transcript, interimSegments]);
+  type FeedItem =
+    | { kind: 'message'; id: string; timestamp: number; order: number; msg: ChatMessage; msgIndex: number }
+    | { kind: 'transcript'; id: string; timestamp: number; order: number; seg: TranscriptSegment };
+
+  const unifiedFeed = useMemo<FeedItem[]>(() => {
+    const items: FeedItem[] = messages.map((msg, msgIndex) => ({
+      kind: 'message',
+      id: msg.id,
+      timestamp: msg.timestamp,
+      order: msgIndex,
+      msg,
+      msgIndex,
+    }));
+    if (showTranscript) {
+      transcript.slice(-60).forEach((seg, idx) => {
+        items.push({
+          kind: 'transcript',
+          id: `tr-${seg.id}`,
+          timestamp: seg.timestamp,
+          order: idx,
+          seg,
+        });
+      });
+    }
+    items.sort((a, b) => a.timestamp - b.timestamp || a.order - b.order);
+    return items;
+  }, [messages, transcript, showTranscript]);
+
+  const activeInterimList = useMemo(
+    () => (showTranscript ? Object.values(interimSegments) : []),
+    [showTranscript, interimSegments]
+  );
+
+  // Strict viewport-safe max height so long responses never push the HUD past the screen edge
+  const availHeight = window.screen?.availHeight || 860;
+  const extraChrome =
+    (showTranscript ? 32 : 0) +
+    (pendingScreenshot || attachedFiles.length > 0 ? 58 : 0) +
+    (needsApiKey ? 42 : 0) +
+    (errorBanner ? 40 : 0);
+  const maxFeedHeight = tallMode
+    ? Math.max(180, availHeight - 280 - extraChrome)
+    : Math.max(180, Math.min(Math.round(availHeight * 0.56), availHeight - 280 - extraChrome));
 
   return (
     <div
@@ -1152,6 +1297,21 @@ export function HudApp(): React.JSX.Element {
 
                   <button
                     type="button"
+                    onClick={handleToggleHistory}
+                    className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-[11px] font-medium transition"
+                    style={
+                      showHistory
+                        ? { background: 'var(--accent-tint)', color: 'var(--accent-ink)' }
+                        : { background: 'var(--field)', color: 'var(--ink-2)' }
+                    }
+                    title="Browse and resume past chats"
+                  >
+                    <History className="h-3 w-3 shrink-0" />
+                    <span>History</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={handleNewSession}
                     className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[6px] bg-[var(--field)] px-2 text-[11px] font-medium text-[var(--ink-2)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
                     title="Start a new chat session"
@@ -1161,6 +1321,94 @@ export function HudApp(): React.JSX.Element {
                   </button>
                 </div>
               </div>
+
+              {/* In-HUD Chat History Browser (click any session to resume & continue chatting) */}
+              {showHistory && (
+                <div className="flex flex-col border-b border-[var(--line-soft)] bg-[var(--canvas)]">
+                  <div className="flex items-center gap-2 border-b border-[var(--line-soft)] px-3 py-2">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-3)]" />
+                    <input
+                      type="text"
+                      value={historySearch}
+                      onChange={(e) => setHistorySearch(e.target.value)}
+                      placeholder="Search past chats & transcripts…"
+                      autoFocus
+                      className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink)] placeholder:text-[var(--ink-3)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void bridge.openDashboard('sessions')}
+                      className="shrink-0 cursor-pointer rounded-[6px] bg-[var(--field)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink-2)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+                    >
+                      Manage
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowHistory(false)}
+                      className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--ink-3)] hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+                      title="Close history"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div
+                    className="stealth-scroll overflow-y-auto p-2 space-y-1"
+                    style={{ maxHeight: `${maxFeedHeight}px` }}
+                  >
+                    {loadingHistory ? (
+                      <p className="py-6 text-center text-xs text-[var(--ink-3)]">
+                        Loading saved chats…
+                      </p>
+                    ) : filteredHistorySessions.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-[var(--ink-3)]">
+                        {historySearch.trim()
+                          ? 'No matching chats found.'
+                          : 'No saved chats yet. Your conversations save automatically.'}
+                      </p>
+                    ) : (
+                      filteredHistorySessions.slice(0, 40).map((s) => {
+                        const isCurrent = s.id === sessionId;
+                        const ts = new Date(s.updatedAt || s.createdAt);
+                        const timeLabel = ts.toLocaleDateString(undefined, {
+                          month: 'short',
+                          day: 'numeric',
+                        });
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => handleResumeSession(s)}
+                            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[9px] px-2.5 py-2 text-left transition ${
+                              isCurrent
+                                ? 'bg-[var(--accent-tint)] text-[var(--ink)] ring-1 ring-[var(--accent)]/40'
+                                : 'bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--hover)]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-medium">{s.title}</div>
+                              <div className="mt-0.5 flex items-center gap-2 text-[10.5px] text-[var(--ink-3)]">
+                                <span>{timeLabel}</span>
+                                {s.messages.length > 0 && (
+                                  <span>{s.messages.length} msgs</span>
+                                )}
+                                {s.transcript.length > 0 && (
+                                  <span>{s.transcript.length} notes</span>
+                                )}
+                              </div>
+                            </div>
+                            {isCurrent && (
+                              <span className="shrink-0 rounded-full bg-[var(--surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent-ink)]">
+                                Current
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* API Key Setup Hint */}
               {needsApiKey && (
@@ -1193,37 +1441,103 @@ export function HudApp(): React.JSX.Element {
                 </div>
               )}
 
-              {/* Messages Stream (collapses cleanly when only viewing live transcript) */}
-              {(messages.length > 0 || !showTranscript) && (
-                <div
-                  ref={messagesScrollRef}
-                  className="stealth-scroll min-h-[92px] overflow-y-auto px-3.5 py-3 space-y-3 transition-[max-height] duration-150"
-                  style={{
-                    maxHeight: tallMode
-                      ? `${Math.max(620, (window.screen?.availHeight || 960) - 210)}px`
-                      : `${Math.max(480, Math.round((window.screen?.availHeight || 960) * 0.56))}px`,
-                  }}
-                >
-                  {messages.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-4 text-center">
-                      <p className="text-xs font-medium text-[var(--ink-2)]">
-                        {activePersona.name} ready · {activeProviderMeta.label}
+              {/* Compact Live Listening status bar (non-pinned; transcript lines flow inside the unified chat below) */}
+              {!showHistory && showTranscript && (
+                <div className="flex items-center justify-between border-b border-[var(--line-soft)] bg-[var(--inset)] px-3.5 py-1.5 text-[10.5px] uppercase tracking-wider text-[var(--ink-3)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    {isListening && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full animate-pulse"
+                        style={{ background: 'var(--green)' }}
+                      />
+                    )}
+                    {isListening ? audioStatus || 'Live Listening' : 'Audio Transcript'}
+                  </span>
+                  <div className="flex items-center gap-2 normal-case">
+                    <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-3)]">
+                      <kbd className="rounded bg-[var(--field)] px-1.5 py-px font-mono text-[9.5px] text-[var(--ink-2)]">
+                        Ctrl+⇧+↵
+                      </kbd>
+                      <span>What to say</span>
+                    </span>
+                    {transcript.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setTranscript([])}
+                        className="inline-flex cursor-pointer items-center gap-1 text-[var(--ink-3)] hover:text-[var(--ink)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Unified Chronological Chat & Live Transcript Stream */}
+              {!showHistory && (
+              <div
+                ref={messagesScrollRef}
+                className="stealth-scroll min-h-[92px] overflow-y-auto px-3.5 py-3 space-y-2.5 transition-[max-height] duration-150"
+                style={{ maxHeight: `${maxFeedHeight}px` }}
+              >
+                {unifiedFeed.length === 0 && activeInterimList.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-4 text-center">
+                    {showTranscript ? (
+                      <p className="text-xs text-[var(--ink-3)]">
+                        Waiting for speech… Meeting audio and your mic will appear here.
                       </p>
-                      <p className="mt-1 text-[11.5px] text-[var(--ink-3)]">
-                        Press{' '}
-                        <kbd className="rounded bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-2)]">
-                          Ctrl+Enter
-                        </kbd>{' '}
-                        to snap your screen,{' '}
-                        <kbd className="rounded bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-2)]">
-                          Ctrl+Shift+Enter
-                        </kbd>{' '}
-                        for live assist, or ask below.
-                      </p>
-                    </div>
-                  ) : (
-                  messages.map((msg, msgIndex) => {
-                    const isStreamingThis = msg.id === streamingMessageId;
+                    ) : (
+                      <>
+                        <p className="text-xs font-medium text-[var(--ink-2)]">
+                          {activePersona.name} ready · {activeProviderMeta.label}
+                        </p>
+                        <p className="mt-1 text-[11.5px] text-[var(--ink-3)]">
+                          Press{' '}
+                          <kbd className="rounded bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-2)]">
+                            Ctrl+Enter
+                          </kbd>{' '}
+                          to snap your screen,{' '}
+                          <kbd className="rounded bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-2)]">
+                            Ctrl+Shift+Enter
+                          </kbd>{' '}
+                          for live assist, or ask below.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {unifiedFeed.map((item) => {
+                      if (item.kind === 'transcript') {
+                        const seg = item.seg;
+                        const isMe = seg.speaker === 'you';
+                        if (isMe) {
+                          return (
+                            <div
+                              key={item.id}
+                              className="flex justify-end pl-10 text-[12.5px] leading-relaxed"
+                            >
+                              <div className="inline-flex max-w-full rounded-[10px] border border-[var(--line-soft)] bg-[var(--field)] px-3 py-2">
+                                <span className="text-[var(--ink)] break-words">{seg.text}</span>
+                              </div>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex items-start pr-10 text-[12.5px] leading-relaxed"
+                          >
+                            <div className="inline-flex max-w-full rounded-[10px] border border-[var(--line-soft)] bg-[var(--inset)] px-3 py-2">
+                              <span className="text-[var(--ink)] break-words">{seg.text}</span>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const { msg, msgIndex } = item;
+                      const isStreamingThis = msg.id === streamingMessageId;
                     if (msg.role === 'user') {
                       const isEditingThis = editingMsgId === msg.id;
                       return (
@@ -1398,123 +1712,37 @@ export function HudApp(): React.JSX.Element {
                         )}
                       </div>
                     );
-                  })
-                )}
-                  <div ref={messagesEndRef} />
-                </div>
-              )}
-
-              {/* Live Transcript Drawer (appears below messages so existing chat never gets pushed down) */}
-              {showTranscript && (
-                <div
-                  className={`${
-                    messages.length > 0 ? 'border-t border-[var(--line-soft)]' : ''
-                  } bg-[var(--inset)] px-3.5 py-2.5`}
-                >
-                  <div className="mb-1.5 flex items-center justify-between text-[10.5px] uppercase tracking-wider text-[var(--ink-3)]">
-                    <span className="inline-flex items-center gap-1.5">
-                      {isListening && (
-                        <span
-                          className="h-1.5 w-1.5 rounded-full animate-pulse"
-                          style={{ background: 'var(--green)' }}
-                        />
-                      )}
-                      {isListening
-                        ? audioStatus || 'Live Listening'
-                        : 'Saved Audio Transcript'}
-                    </span>
-                    <div className="flex items-center gap-2 normal-case">
-                      <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-3)]">
-                        <kbd className="rounded bg-[var(--field)] px-1.5 py-px font-mono text-[9.5px] text-[var(--ink-2)]">
-                          Ctrl+⇧+↵
-                        </kbd>
-                        <span>What to say</span>
-                      </span>
-                      {transcript.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setTranscript([])}
-                          className="inline-flex cursor-pointer items-center gap-1 text-[var(--ink-3)] hover:text-[var(--ink)]"
+                    })}
+                    {activeInterimList.map((seg) => {
+                      const isMe = seg.speaker === 'you';
+                      return isMe ? (
+                        <div
+                          key={`interim-${seg.id}`}
+                          className="flex justify-end pl-10 text-[12.5px] leading-relaxed"
                         >
-                          <Trash2 className="h-3 w-3" />
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {liveTranscriptPreview.length === 0 ? (
-                    <p className="text-xs text-[var(--ink-3)]">
-                      Waiting for speech… Meeting audio (<strong>THEM</strong>) and your mic (<strong>ME</strong>) will appear here.
-                    </p>
-                  ) : (
-                    <div
-                      className="stealth-scroll space-y-2 overflow-y-auto pr-1 text-[12.5px] transition-[max-height] duration-150"
-                      style={{
-                        maxHeight:
-                          messages.length === 0
-                            ? tallMode
-                              ? `${Math.max(620, (window.screen?.availHeight || 960) - 210)}px`
-                              : `${Math.max(480, Math.round((window.screen?.availHeight || 960) * 0.56))}px`
-                            : tallMode
-                              ? '300px'
-                              : '220px',
-                      }}
-                    >
-                      {liveTranscriptPreview.map((seg) => {
-                        const isMe = seg.speaker === 'you';
-                        if (isMe) {
-                          return (
-                            <div
-                              key={seg.id}
-                              className="flex justify-end pl-10 leading-relaxed"
-                            >
-                              <div className="inline-flex max-w-full items-start gap-2 rounded-[10px] bg-[var(--field)] px-2.5 py-1.5">
-                                <span
-                                  className={
-                                    seg.isFinal
-                                      ? 'text-[var(--ink)] break-words'
-                                      : 'italic text-[var(--ink-3)] break-words'
-                                  }
-                                >
-                                  {seg.text}
-                                </span>
-                                <span
-                                  className="mt-0.5 shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase"
-                                  style={{ background: 'var(--green-tint)', color: 'var(--green)' }}
-                                >
-                                  Me
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div
-                            key={seg.id}
-                            className="flex items-start gap-2 pr-10 leading-relaxed"
-                          >
-                            <span
-                              className="mt-0.5 shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase"
-                              style={{ background: 'var(--accent-tint)', color: 'var(--accent-ink)' }}
-                            >
-                              Them
-                            </span>
-                            <span
-                              className={
-                                seg.isFinal
-                                  ? 'text-[var(--ink)] break-words'
-                                  : 'italic text-[var(--ink-3)] break-words'
-                              }
-                            >
+                          <div className="inline-flex max-w-full rounded-[10px] border border-[var(--line-soft)] bg-[var(--field)] px-3 py-2">
+                            <span className="italic text-[var(--ink-3)] break-words">
                               {seg.text}
                             </span>
                           </div>
-                        );
-                      })}
-                      <div ref={transcriptEndRef} />
-                    </div>
-                  )}
-                </div>
+                        </div>
+                      ) : (
+                        <div
+                          key={`interim-${seg.id}`}
+                          className="flex items-start pr-10 text-[12.5px] leading-relaxed"
+                        >
+                          <div className="inline-flex max-w-full rounded-[10px] border border-[var(--line-soft)] bg-[var(--inset)] px-3 py-2">
+                            <span className="italic text-[var(--ink-3)] break-words">
+                              {seg.text}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </>
+                )}
+                <div ref={messagesEndRef} />
+              </div>
               )}
 
               {/* Inline Persona Switcher & Live Context Chips */}
