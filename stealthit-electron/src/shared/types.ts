@@ -220,6 +220,17 @@ export interface HotkeyActionEvent {
     | 'panic-clear';
 }
 
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  downloadUrl: string;
+  releaseName?: string;
+  publishedAt?: string;
+  error?: string;
+}
+
 export interface StealthItBridge {
   // Window & Stealth
   getStealthStatus: () => Promise<StealthStatus>;
@@ -235,6 +246,7 @@ export interface StealthItBridge {
   moveHud: (dx: number, dy: number) => Promise<void>;
   openExternal: (url: string) => Promise<void>;
   getAppVersion: () => Promise<string>;
+  checkForUpdate: () => Promise<UpdateCheckResult>;
   quitApp: () => Promise<void>;
 
   // Screen Capture

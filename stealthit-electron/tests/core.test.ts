@@ -16,6 +16,7 @@ import {
   isEchoDuplicate,
 } from '../src/shared/wavEncoder';
 import { extractReliableWhisperText, filterWhisperHallucination } from '../src/main/stt';
+import { compareSemver } from '../src/shared/version';
 
 describe('Context assembly & transcript windowing', () => {
   it('labels speakers clearly and respects rolling character budget', () => {
@@ -221,5 +222,13 @@ describe('Audio DSP & WAV encoder', () => {
         'Can you explain how Raft leader election works in practice?',
       ])
     ).toBe(false);
+  });
+
+  it('compares beta and stable semver release tags accurately', () => {
+    expect(compareSemver('v3.0.5-beta', '3.0.4-beta')).toBeGreaterThan(0);
+    expect(compareSemver('3.0.5', '3.0.5-beta')).toBeGreaterThan(0);
+    expect(compareSemver('v3.1.0-beta', '3.0.9-beta')).toBeGreaterThan(0);
+    expect(compareSemver('3.0.5-beta', 'v3.0.5-beta')).toBe(0);
+    expect(compareSemver('3.0.4-beta', '3.0.5-beta')).toBeLessThan(0);
   });
 });

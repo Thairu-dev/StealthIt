@@ -1,6 +1,7 @@
 import { app, desktopCapturer, ipcMain, session, shell } from 'electron';
 import { randomUUID } from 'crypto';
 import { assemblePromptContext } from '@shared/context';
+import { compareSemver } from '@shared/version';
 import type {
   AIProviderId,
   AppSettings,
@@ -9,6 +10,7 @@ import type {
   SecretKeyName,
   SessionRecord,
   TranscribeChunkRequest,
+  UpdateCheckResult,
 } from '@shared/types';
 import { captureActiveScreen, grabFrozenFrame, pickCaptureRegion } from './capture';
 import { registerGlobalHotkeys, unregisterGlobalHotkeys } from './hotkeys';
@@ -19,6 +21,7 @@ import {
   testProviderConnection,
 } from './providers';
 import { LocalStore } from './storage';
+import { appFetch, formatNetworkError, isTransientAIError } from './http';
 import { getOsVersionLabel, logger } from './logger';
 import { transcribeAudioChunk } from './stt';
 import { WindowManager } from './windows';
@@ -88,6 +91,64 @@ function registerIpcHandlers(): void {
     }
   });
   ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('app:check-update', async (): Promise<UpdateCheckResult> => {
+    const currentVersion = app.getVersion();
+    const fallbackUrl = 'https://github.com/Thairu-dev/StealthIt/releases';
+    try {
+      const res = await appFetch(
+        'https://api.github.com/repos/Thairu-dev/StealthIt/releases/latest',
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `StealthIt/${currentVersion}`,
+          },
+          signal: AbortSignal.timeout(8000),
+        }
+      );
+      if (!res.ok) {
+        return {
+          currentVersion,
+          latestVersion: currentVersion,
+          updateAvailable: false,
+          releaseUrl: fallbackUrl,
+          downloadUrl: fallbackUrl,
+          error: `GitHub returned HTTP ${res.status}`,
+        };
+      }
+      const data = (await res.json()) as {
+        tag_name?: string;
+        name?: string;
+        html_url?: string;
+        published_at?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const latestRaw = (data.tag_name || '').trim();
+      const latestVersion = latestRaw.replace(/^v/i, '') || currentVersion;
+      const releaseUrl = data.html_url || fallbackUrl;
+      const setupAsset = data.assets?.find((a) => /setup.*\.exe$/i.test(a.name ?? ''));
+      const anyExe = data.assets?.find((a) => /\.exe$/i.test(a.name ?? ''));
+      const downloadUrl = setupAsset?.browser_download_url || anyExe?.browser_download_url || releaseUrl;
+      const updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
+      return {
+        currentVersion,
+        latestVersion,
+        updateAvailable,
+        releaseUrl,
+        downloadUrl,
+        releaseName: data.name || latestRaw || undefined,
+        publishedAt: data.published_at || undefined,
+      };
+    } catch (err) {
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        updateAvailable: false,
+        releaseUrl: fallbackUrl,
+        downloadUrl: fallbackUrl,
+        error: formatNetworkError(err, 'Could not check for updates.'),
+      };
+    }
+  });
   ipcMain.handle('app:quit', () => {
     windows.quit();
   });
@@ -222,6 +283,8 @@ function registerIpcHandlers(): void {
       fallbackEnabled: canFallback,
     });
 
+    let receivedAnyToken = false;
+
     const runAttempt = async (
       providerId: AIProviderId,
       modelName: string,
@@ -256,6 +319,7 @@ function registerIpcHandlers(): void {
           onChunk: (delta) => {
             if (firstTokenAt === null) {
               firstTokenAt = Date.now();
+              receivedAnyToken = true;
               if (watchdog) {
                 clearTimeout(watchdog);
                 watchdog = null;
@@ -294,13 +358,28 @@ function registerIpcHandlers(): void {
           : null;
         let fullText: string;
         try {
-          fullText = await runAttempt(primaryProvider, primaryModel, timeoutMs);
+          try {
+            fullText = await runAttempt(primaryProvider, primaryModel, timeoutMs);
+          } catch (firstErr) {
+            // 1-shot automatic retry for transient upstream 503/network drops (only if 0 tokens streamed)
+            if (!controller.signal.aborted && !receivedAnyToken && isTransientAIError(firstErr)) {
+              logger.warn('ai', 'Transient AI error — retrying once', {
+                provider: primaryProvider,
+                model: primaryModel,
+                reason: formatNetworkError(firstErr).slice(0, 160),
+              });
+              await new Promise((r) => setTimeout(r, 900));
+              if (controller.signal.aborted) throw firstErr;
+              fullText = await runAttempt(primaryProvider, primaryModel, timeoutMs);
+            } else {
+              throw firstErr;
+            }
+          }
         } catch (primaryErr) {
           if (controller.signal.aborted) {
             throw primaryErr;
           }
-          const primaryMsg =
-            primaryErr instanceof Error ? primaryErr.message : 'Primary provider failed.';
+          const primaryMsg = formatNetworkError(primaryErr, 'Primary provider failed.');
           if (!canFallback) {
             throw primaryErr;
           }
@@ -329,7 +408,7 @@ function registerIpcHandlers(): void {
           }
           return;
         }
-        const message = err instanceof Error ? err.message : 'AI request failed.';
+        const message = formatNetworkError(err, 'AI request failed.');
         logger.error('ai', 'AI request failed', {
           provider: primaryProvider,
           model: primaryModel,

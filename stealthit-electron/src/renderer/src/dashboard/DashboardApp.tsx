@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   Check,
   Cpu,
+  Download,
+  ExternalLink,
   History,
   Loader2,
   Maximize2,
@@ -26,6 +29,7 @@ import type {
   SecretStatusMap,
   SessionRecord,
   StealthStatus,
+  UpdateCheckResult,
 } from '@shared/types';
 import { getBridge } from '../lib/bridge';
 import { AudioTab } from './AudioTab';
@@ -75,6 +79,10 @@ export function DashboardApp(): React.JSX.Element {
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [isMaximized, setIsMaximized] = useState(false);
   const [appVersion, setAppVersion] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [upToDateFlash, setUpToDateFlash] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('stealthit:sidebar-collapsed') === '1';
@@ -116,6 +124,12 @@ export function DashboardApp(): React.JSX.Element {
       setSessions(sess);
       setStealthStatus(st);
       setAppVersion(ver);
+      // Silent background check for newer GitHub release
+      void bridge.checkForUpdate().then((upd) => {
+        if (upd.updateAvailable) {
+          setUpdateInfo(upd);
+        }
+      });
     };
     void loadAll();
 
@@ -159,6 +173,23 @@ export function DashboardApp(): React.JSX.Element {
     }, 2000);
   };
 
+  const handleManualUpdateCheck = async (): Promise<void> => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await bridge.checkForUpdate();
+      setUpdateInfo(res);
+      if (res.updateAvailable) {
+        setUpdateDismissed(false);
+      } else if (!res.error) {
+        setUpToDateFlash(true);
+        window.setTimeout(() => setUpToDateFlash(false), 2400);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   return (
     <div className="flex h-screen w-screen flex-col bg-[var(--page)] text-[var(--ink)] select-none">
       {/* Custom Frameless Titlebar */}
@@ -192,9 +223,33 @@ export function DashboardApp(): React.JSX.Element {
             StealthIt
           </span>
           {appVersion && (
-            <span className="rounded-[5px] bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-3)]">
-              v{appVersion}
-            </span>
+            <button
+              type="button"
+              onClick={() => void handleManualUpdateCheck()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              title="Click to check for updates"
+              className="no-drag inline-flex cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--field)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-3)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+            >
+              {checkingUpdate ? (
+                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+              ) : upToDateFlash ? (
+                <Check className="h-2.5 w-2.5 text-[var(--green)]" />
+              ) : null}
+              <span>{upToDateFlash ? 'Up to date' : `v${appVersion}`}</span>
+            </button>
+          )}
+          {updateInfo?.updateAvailable && (
+            <button
+              type="button"
+              onClick={() => void bridge.openExternal(updateInfo.downloadUrl)}
+              onDoubleClick={(e) => e.stopPropagation()}
+              title={`Download StealthIt v${updateInfo.latestVersion}`}
+              className="no-drag inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2 py-0.5 text-[10.5px] font-semibold transition hover:opacity-90"
+              style={{ background: 'var(--accent-tint)', color: 'var(--accent-ink)' }}
+            >
+              <ArrowUpCircle className="h-3 w-3" />
+              <span>Update v{updateInfo.latestVersion}</span>
+            </button>
           )}
           <span
             className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[10.5px] font-medium"
@@ -393,6 +448,48 @@ export function DashboardApp(): React.JSX.Element {
             activeTab === 'sessions' ? 'overflow-hidden p-0' : 'overflow-y-auto p-6'
           }`}
         >
+          {updateInfo?.updateAvailable && !updateDismissed && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[var(--accent-tint)] px-4 py-2.5 text-xs ${
+                activeTab === 'sessions' ? '' : 'mb-5 rounded-xl border'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-[var(--ink)]">
+                <ArrowUpCircle className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                <span>
+                  <strong>StealthIt v{updateInfo.latestVersion}</strong> is available (you&apos;re on{' '}
+                  <span className="font-mono">v{updateInfo.currentVersion}</span>).
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void bridge.openExternal(updateInfo.downloadUrl)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
+                  style={{ background: 'var(--accent)' }}
+                >
+                  <Download className="h-3 w-3" />
+                  <span>Download Installer</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void bridge.openExternal(updateInfo.releaseUrl)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[7px] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-2)] transition hover:text-[var(--ink)]"
+                >
+                  <span>Release Notes</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUpdateDismissed(true)}
+                  title="Dismiss"
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ink-3)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           {activeTab === 'sessions' && (
             <SessionsTab
               sessions={sessions}

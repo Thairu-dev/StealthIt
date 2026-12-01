@@ -1,6 +1,7 @@
 import type { AssembledPrompt } from '@shared/context';
 import { isApiKeyOptional } from '@shared/defaults';
 import type { AIProviderId, AppSettings } from '@shared/types';
+import { appFetch } from './http';
 import type { LocalStore } from './storage';
 
 export interface ParsedDataUrl {
@@ -179,7 +180,7 @@ export async function streamAIResponse(params: {
       headers['X-Title'] = 'StealthIt';
     }
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
+    const res = await appFetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
       signal,
@@ -224,7 +225,7 @@ export async function streamAIResponse(params: {
       return { role: msg.role, content: msg.content };
     });
 
-    const res = await fetch(`${baseUrl}/v1/messages`, {
+    const res = await appFetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -290,7 +291,7 @@ export async function streamAIResponse(params: {
     }
 
     const url = `${baseUrl}/v1beta/models/${encodeURIComponent(config.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey ?? '')}`;
-    const res = await fetch(url, {
+    const res = await appFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
@@ -325,7 +326,7 @@ export async function streamAIResponse(params: {
     }),
   ];
 
-  const res = await fetch(`${baseUrl}/api/chat`, {
+  const res = await appFetch(`${baseUrl}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,

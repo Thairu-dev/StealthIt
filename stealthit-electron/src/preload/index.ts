@@ -42,6 +42,7 @@ const bridge: StealthItBridge = {
   moveHud: (dx: number, dy: number) => ipcRenderer.invoke('window:move-hud', dx, dy),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
   getAppVersion: () => ipcRenderer.invoke('app:version'),
+  checkForUpdate: () => ipcRenderer.invoke('app:check-update'),
   quitApp: () => ipcRenderer.invoke('app:quit'),
 
   // Screen Capture
