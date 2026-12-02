@@ -480,7 +480,15 @@ function registerIpcHandlers(): void {
             elapsedMs: Date.now() - startedAt,
             reason: primaryMsg.slice(0, 180),
           });
-          fullText = await runAttempt(fb.provider, fb.model.trim(), null);
+          try {
+            fullText = await runAttempt(fb.provider, fb.model.trim(), null);
+          } catch (fallbackErr) {
+            if (controller.signal.aborted) throw fallbackErr;
+            const fallbackMsg = formatNetworkError(fallbackErr, 'Fallback provider failed.');
+            throw new Error(
+              `Primary (${primaryProvider}/${primaryModel}) failed: ${primaryMsg} · Fallback (${fb.provider}/${fb.model.trim()}) also failed: ${fallbackMsg}`
+            );
+          }
         }
 
         activeStreams.delete(requestId);

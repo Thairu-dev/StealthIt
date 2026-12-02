@@ -145,6 +145,25 @@ async function consumeLineStream(
   return fullText;
 }
 
+function extractApiErrorMessage(rawText: string, fallback: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return fallback;
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim();
+    if (parsed.error && typeof parsed.error === 'object' && parsed.error.message) {
+      return parsed.error.message.trim();
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim();
+  } catch {
+    // plain text body
+  }
+  return trimmed.slice(0, 260);
+}
+
 function getProviderApiKey(store: LocalStore, provider: AIProviderId): string | null {
   if (provider === 'ollama') return null;
   return store.getSecret(provider);
@@ -217,21 +236,40 @@ export async function streamAIResponse(params: {
       headers['X-Title'] = 'StealthIt';
     }
 
-    const res = await appFetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      signal,
-      body: JSON.stringify({
-        model: config.model,
-        messages,
-        stream: true,
-        temperature: 0.4,
-      }),
-    });
+    // OpenAI reasoning & GPT-5/6+ models reject custom temperature values (only default 1 allowed)
+    const modelBase = config.model.split('/').pop() ?? config.model;
+    const omitTempByDefault = /^(o\d|gpt-5|gpt-6)/i.test(modelBase);
+
+    const doOpenAIRequest = (includeTemp: boolean): Promise<Response> =>
+      appFetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        signal,
+        body: JSON.stringify({
+          model: config.model,
+          messages,
+          stream: true,
+          ...(includeTemp ? { temperature: 0.4 } : {}),
+        }),
+      });
+
+    let res = await doOpenAIRequest(!omitTempByDefault);
+    if (!res.ok && res.status === 400 && !omitTempByDefault) {
+      const errBody = await res.text().catch(() => '');
+      if (errBody.toLowerCase().includes('temperature')) {
+        res = await doOpenAIRequest(false);
+      } else {
+        throw new Error(
+          `${providerId.toUpperCase()} (${config.model}) error (400): ${extractApiErrorMessage(errBody, res.statusText)}`
+        );
+      }
+    }
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`${providerId.toUpperCase()} error (${res.status}): ${errText.slice(0, 300)}`);
+      throw new Error(
+        `${providerId.toUpperCase()} (${config.model}) error (${res.status}): ${extractApiErrorMessage(errText, res.statusText)}`
+      );
     }
 
     return consumeLineStream(res.body, extractOpenAISseDelta, onChunk);
@@ -343,7 +381,9 @@ export async function streamAIResponse(params: {
 
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`Gemini error (${res.status}): ${errText.slice(0, 300)}`);
+      throw new Error(
+        `Gemini (${config.model}) error (${res.status}): ${extractApiErrorMessage(errText, res.statusText)}`
+      );
     }
 
     return consumeLineStream(

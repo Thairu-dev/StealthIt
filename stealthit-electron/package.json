@@ -1,6 +1,6 @@
 {
   "name": "stealthit-electron",
-  "version": "3.0.8-beta",
+  "version": "3.0.9-beta",
   "description": "StealthIt — Market-ready invisible AI meeting & desktop assistant built with Electron, React, TypeScript, and Tailwind CSS",
   "main": "./out/main/index.js",
   "author": "StealthIt",
