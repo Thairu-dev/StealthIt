@@ -3,6 +3,7 @@ import {
   AudioLines,
   Camera,
   Check,
+  Clock,
   Copy,
   Download,
   MessageSquare,
@@ -21,6 +22,31 @@ interface SessionsTabProps {
 }
 
 type DetailView = 'conversation' | 'transcript';
+
+type TimelineEntry =
+  | { kind: 'message'; id: string; timestamp: number; order: number; msg: ChatMessage }
+  | { kind: 'transcript'; id: string; timestamp: number; order: number; seg: TranscriptSegment };
+
+function buildChronologicalTimeline(session: SessionRecord): TimelineEntry[] {
+  const items: TimelineEntry[] = [
+    ...session.messages.map((msg, idx) => ({
+      kind: 'message' as const,
+      id: msg.id,
+      timestamp: msg.timestamp,
+      order: idx,
+      msg,
+    })),
+    ...session.transcript.map((seg, idx) => ({
+      kind: 'transcript' as const,
+      id: `tr-${seg.id}`,
+      timestamp: seg.timestamp,
+      order: idx,
+      seg,
+    })),
+  ];
+  items.sort((a, b) => a.timestamp - b.timestamp || a.order - b.order);
+  return items;
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -71,6 +97,19 @@ function formatMarkdownExport(session: SessionRecord): string {
     `*Recorded ${new Date(session.createdAt).toLocaleString()}*`,
     '',
   ];
+  if (session.messages.length > 0 && session.transcript.length > 0) {
+    lines.push('## Session Timeline', '');
+    for (const item of buildChronologicalTimeline(session)) {
+      if (item.kind === 'transcript') {
+        const who = item.seg.speaker === 'them' ? 'Meeting Audio' : 'Me (Mic)';
+        lines.push(`> **${who}:** ${item.seg.text}`, '');
+      } else {
+        lines.push(`### ${item.msg.role === 'user' ? 'You' : 'StealthIt'}`);
+        lines.push(item.msg.content, '');
+      }
+    }
+    return lines.join('\n');
+  }
   if (session.messages.length > 0) {
     lines.push('## Conversation', '');
     for (const msg of session.messages) {
@@ -81,8 +120,8 @@ function formatMarkdownExport(session: SessionRecord): string {
   if (session.transcript.length > 0) {
     lines.push('## Live Transcript', '');
     for (const seg of session.transcript) {
-      const who = seg.speaker === 'them' ? 'THEM' : 'YOU';
-      lines.push(`- **[${who}]** ${seg.text}`);
+      const who = seg.speaker === 'them' ? 'Meeting Audio' : 'Me (Mic)';
+      lines.push(`- **${who}:** ${seg.text}`);
     }
   }
   return lines.join('\n');
@@ -180,15 +219,42 @@ function AssistantTurn({ msg }: { msg: ChatMessage }): React.JSX.Element {
   );
 }
 
-function ConversationView({ messages }: { messages: ChatMessage[] }): React.JSX.Element {
-  if (messages.length === 0) {
-    return <EmptyPane icon={MessageSquare} title="No AI messages" hint="This session only has a live transcript." />;
+function TimelineView({ session }: { session: SessionRecord }): React.JSX.Element {
+  const items = useMemo(() => buildChronologicalTimeline(session), [session]);
+  if (items.length === 0) {
+    return <EmptyPane icon={Clock} title="Empty session" hint="Messages and live transcripts appear here in order." />;
   }
   return (
-    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-6 py-5">
-      {messages.map((msg) =>
-        msg.role === 'user' ? <UserBubble key={msg.id} msg={msg} /> : <AssistantTurn key={msg.id} msg={msg} />
-      )}
+    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-3.5 px-6 py-5">
+      {items.map((item) => {
+        if (item.kind === 'transcript') {
+          const isMe = item.seg.speaker === 'you';
+          return isMe ? (
+            <div key={item.id} className="flex flex-col items-end gap-1 pl-16">
+              <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-3)]">
+                {formatClock(item.timestamp)}
+              </span>
+              <div className="max-w-full rounded-[12px] border border-[var(--line-soft)] bg-[var(--field)] px-3 py-2 text-[13px] leading-relaxed text-[var(--ink)] select-text">
+                {item.seg.text}
+              </div>
+            </div>
+          ) : (
+            <div key={item.id} className="flex flex-col items-start gap-1 pr-12">
+              <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-3)]">
+                {formatClock(item.timestamp)}
+              </span>
+              <div className="max-w-full rounded-[12px] border border-[var(--line-soft)] bg-[var(--inset)] px-3 py-2 text-[13px] leading-relaxed text-[var(--ink)] select-text">
+                {item.seg.text}
+              </div>
+            </div>
+          );
+        }
+        return item.msg.role === 'user' ? (
+          <UserBubble key={item.id} msg={item.msg} />
+        ) : (
+          <AssistantTurn key={item.id} msg={item.msg} />
+        );
+      })}
     </div>
   );
 }
@@ -462,8 +528,10 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
     if (!active || !activeResult) return;
     if (terms.length > 0 && activeResult.source === 'transcript') {
       setView('transcript');
+    } else if (active.messages.length === 0 && active.transcript.length > 0) {
+      setView('transcript');
     } else {
-      setView(active.messages.length === 0 && active.transcript.length > 0 ? 'transcript' : 'conversation');
+      setView('conversation');
     }
   }, [active?.id, activeResult?.source]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -692,9 +760,19 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
             <div className="flex items-center gap-1 border-b border-[var(--line)] px-5 py-1.5">
               {(
                 [
-                  { id: 'conversation', label: 'Conversation', icon: MessageSquare, count: active.messages.length },
-                  { id: 'transcript', label: 'Transcript', icon: AudioLines, count: active.transcript.length },
-                ] as const
+                  {
+                    id: 'conversation' as const,
+                    label: 'Conversation',
+                    icon: MessageSquare,
+                    count: active.messages.length + active.transcript.length,
+                  },
+                  {
+                    id: 'transcript' as const,
+                    label: 'Transcript',
+                    icon: AudioLines,
+                    count: active.transcript.length,
+                  },
+                ]
               ).map((tab) => {
                 const isActive = view === tab.id;
                 const Icon = tab.icon;
@@ -720,7 +798,7 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
 
             <div className="stealth-scroll min-h-0 flex-1 overflow-y-auto">
               {view === 'conversation' ? (
-                <ConversationView messages={active.messages} />
+                <TimelineView session={active} />
               ) : (
                 <TranscriptView transcript={active.transcript} />
               )}

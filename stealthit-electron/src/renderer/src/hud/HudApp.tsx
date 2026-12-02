@@ -27,6 +27,7 @@ import {
   Square,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   BUILT_IN_PERSONAS,
@@ -36,6 +37,7 @@ import {
   PROVIDER_META,
   QUICK_ACTIONS,
 } from '@shared/defaults';
+import { detectDirectQuestion } from '@shared/questionDetector';
 import type {
   AppSettings,
   ChatMessage,
@@ -122,6 +124,16 @@ export function HudApp(): React.JSX.Element {
 
   const [expanded, setExpanded] = useState(false);
   const [tallMode, setTallMode] = useState(false);
+  const [hudWidth, setHudWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('stealthit_hud_width'));
+      if (Number.isFinite(saved) && saved >= 460 && saved <= 1280) return saved;
+    } catch {
+      // ignore
+    }
+    return 640;
+  });
+  const [customChatHeight, setCustomChatHeight] = useState<number | null>(null);
   const [showTranscript, setShowTranscript] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [historySessions, setHistorySessions] = useState<SessionRecord[]>([]);
@@ -170,6 +182,11 @@ export function HudApp(): React.JSX.Element {
   const streamingReqIdRef = useRef<string | null>(streamingRequestId);
   streamingReqIdRef.current = streamingRequestId;
   const streamStartedAtRef = useRef<number>(0);
+  const autoAnswerTimerRef = useRef<number | null>(null);
+  const lastAutoAnswerAtRef = useRef<number>(0);
+  const lastAutoAnsweredRef = useRef<string>('');
+  const hudWidthRef = useRef<number>(hudWidth);
+  hudWidthRef.current = hudWidth;
 
   const activePersona = useMemo(
     () => personas.find((p) => p.id === settings.activePersonaId) ?? personas[0] ?? BUILT_IN_PERSONAS[0],
@@ -207,24 +224,24 @@ export function HudApp(): React.JSX.Element {
     [attachedFiles, bridge]
   );
 
-  // Resize Electron HUD window seamlessly to match rendered glass card height
+  // Resize Electron HUD window seamlessly to match rendered glass card width & height
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     let rafId = 0;
-    const syncHeight = (): void => {
+    const syncSize = (): void => {
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         const rect = el.getBoundingClientRect();
         const targetHeight = Math.ceil(rect.height) + 12;
-        void bridge.setHudHeight(targetHeight);
+        void bridge.setHudSize(hudWidthRef.current, targetHeight);
       });
     };
 
-    const observer = new ResizeObserver(syncHeight);
+    const observer = new ResizeObserver(syncSize);
     observer.observe(el);
-    syncHeight();
+    syncSize();
 
     return () => {
       cancelAnimationFrame(rafId);
@@ -234,6 +251,8 @@ export function HudApp(): React.JSX.Element {
     bridge,
     expanded,
     tallMode,
+    hudWidth,
+    customChatHeight,
     showTranscript,
     showHistory,
     showModelPicker,
@@ -295,6 +314,10 @@ export function HudApp(): React.JSX.Element {
 
     if (audioEngineRef.current.isRunning()) {
       audioEngineRef.current.stop();
+      if (autoAnswerTimerRef.current !== null) {
+        window.clearTimeout(autoAnswerTimerRef.current);
+        autoAnswerTimerRef.current = null;
+      }
       setIsListening(false);
       setAudioLevel(0);
       setAudioStatus('');
@@ -390,6 +413,38 @@ export function HudApp(): React.JSX.Element {
             persistCurrentSession(messagesRef.current, next);
             return next;
           });
+
+          // Hands-free Auto-Answer: debounce 1.6s after a finalized `them` turn so
+          // multi-chunk questions finish cleanly, then auto-answer if a direct question is detected.
+          if (seg.speaker === 'them' && settingsRef.current.stt.autoAnswerQuestions) {
+            if (autoAnswerTimerRef.current !== null) {
+              window.clearTimeout(autoAnswerTimerRef.current);
+            }
+            autoAnswerTimerRef.current = window.setTimeout(() => {
+              autoAnswerTimerRef.current = null;
+              if (!settingsRef.current.stt.autoAnswerQuestions) return;
+              if (streamingReqIdRef.current) return;
+              const now = Date.now();
+              if (now - lastAutoAnswerAtRef.current < 12000) return;
+
+              const latestThem = [...transcriptRef.current]
+                .reverse()
+                .find((t) => t.speaker === 'them');
+              if (!latestThem) return;
+
+              const question = detectDirectQuestion(latestThem.text);
+              if (!question) return;
+              const normalizedQ = question.toLowerCase();
+              if (lastAutoAnsweredRef.current === normalizedQ) return;
+
+              lastAutoAnswerAtRef.current = now;
+              lastAutoAnsweredRef.current = normalizedQ;
+              void sendPromptRef.current({
+                prompt: `The other speaker just asked: "${question}"\n\nBased on the recent conversation transcript and my background context, give me the sharpest, most natural response I can say right now. Lead with a direct 1-2 sentence spoken answer, followed by 2-3 brief supporting bullets if helpful.`,
+                quickActionLabel: 'Auto-answer',
+              });
+            }, 1600);
+          }
         } else {
           setInterimSegments((prev) => ({ ...prev, [seg.speaker]: seg }));
         }
@@ -489,7 +544,10 @@ export function HudApp(): React.JSX.Element {
           status: 'done',
         });
       }
-      if (currentSettings.attachUserContext !== false && currentSettings.userContext.trim()) {
+      if (
+        currentSettings.attachUserContext !== false &&
+        (currentSettings.userContext.trim() || (currentSettings.userContextFiles?.length ?? 0) > 0)
+      ) {
         steps.push({
           id: 'context',
           label: 'Applied background context',
@@ -570,6 +628,9 @@ export function HudApp(): React.JSX.Element {
     },
     [attachedFiles, bridge]
   );
+
+  const sendPromptRef = useRef(sendPrompt);
+  sendPromptRef.current = sendPrompt;
 
   const getScreenPrompt = useCallback((): string => {
     const custom = settingsRef.current.screenCapturePrompt?.trim();
@@ -718,9 +779,12 @@ export function HudApp(): React.JSX.Element {
   const handleNewSessionRef = useRef(handleNewSession);
   handleNewSessionRef.current = handleNewSession;
 
-  // Stop audio only when the HUD window actually unmounts (never on keystrokes/re-renders)
+  // Stop audio & timers only when the HUD window actually unmounts (never on keystrokes/re-renders)
   useEffect(() => {
     return () => {
+      if (autoAnswerTimerRef.current !== null) {
+        window.clearTimeout(autoAnswerTimerRef.current);
+      }
       audioEngineRef.current?.stop();
     };
   }, []);
@@ -931,14 +995,80 @@ export function HudApp(): React.JSX.Element {
 
   // Strict viewport-safe max height so long responses never push the HUD past the screen edge
   const availHeight = window.screen?.availHeight || 860;
+  const availWidth = window.screen?.availWidth || 1440;
   const extraChrome =
     (showTranscript ? 32 : 0) +
     (pendingScreenshot || attachedFiles.length > 0 ? 58 : 0) +
     (needsApiKey ? 42 : 0) +
     (errorBanner ? 40 : 0);
-  const maxFeedHeight = tallMode
-    ? Math.max(180, availHeight - 280 - extraChrome)
-    : Math.max(180, Math.min(Math.round(availHeight * 0.56), availHeight - 280 - extraChrome));
+  const hardMaxFeedHeight = Math.max(180, availHeight - 280 - extraChrome);
+  const autoFeedHeight = tallMode
+    ? hardMaxFeedHeight
+    : Math.max(180, Math.min(Math.round(availHeight * 0.56), hardMaxFeedHeight));
+  const maxFeedHeight =
+    customChatHeight !== null
+      ? Math.max(120, Math.min(customChatHeight, hardMaxFeedHeight))
+      : autoFeedHeight;
+
+  const startResizeDrag = (
+    edge: 'left' | 'right' | 'bottom' | 'corner',
+    e: React.PointerEvent<HTMLDivElement>
+  ): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.screenX;
+    const startY = e.screenY;
+    const startW = hudWidthRef.current;
+    const startH =
+      messagesScrollRef.current?.getBoundingClientRect().height || maxFeedHeight;
+    const maxW = Math.min(1280, Math.max(640, availWidth - 40));
+
+    const onMove = (ev: PointerEvent): void => {
+      const dx = ev.screenX - startX;
+      const dy = ev.screenY - startY;
+
+      if (edge === 'right' || edge === 'corner') {
+        // HUD stays centered horizontally, so * 2 keeps the dragged edge locked 1:1 to cursor
+        const nextW = Math.round(Math.max(460, Math.min(maxW, startW + dx * 2)));
+        hudWidthRef.current = nextW;
+        setHudWidth(nextW);
+      } else if (edge === 'left') {
+        const nextW = Math.round(Math.max(460, Math.min(maxW, startW - dx * 2)));
+        hudWidthRef.current = nextW;
+        setHudWidth(nextW);
+      }
+
+      if (edge === 'bottom' || edge === 'corner') {
+        const nextH = Math.round(Math.max(120, Math.min(hardMaxFeedHeight, startH + dy)));
+        setCustomChatHeight(nextH);
+      }
+    };
+
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      try {
+        window.localStorage.setItem('stealthit_hud_width', String(hudWidthRef.current));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const resetHudSize = (): void => {
+    hudWidthRef.current = 640;
+    setHudWidth(640);
+    setCustomChatHeight(null);
+    try {
+      window.localStorage.removeItem('stealthit_hud_width');
+      window.localStorage.removeItem('stealthit_hud_chat_height');
+    } catch {
+      // ignore
+    }
+  };
 
   return (
     <div
@@ -1002,27 +1132,8 @@ export function HudApp(): React.JSX.Element {
               title="Ask AI or capture active screen (Ctrl+Enter)"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>{expanded ? 'Snap & Ask' : 'Ask AI'}</span>
-              <kbd className="ml-0.5 rounded bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-2)] shadow-[var(--shadow-btn)]">
-                Ctrl↵
-              </kbd>
+              <span>Assist</span>
             </button>
-
-            {/* Quick Assist when listening */}
-            {isListening && (
-              <button
-                type="button"
-                onClick={() => void handleQuickAction(QUICK_ACTIONS[0])}
-                className="no-drag inline-flex h-8 cursor-pointer items-center gap-1 rounded-[9px] px-2.5 text-xs font-medium transition hover:opacity-90"
-                style={{
-                  background: 'var(--accent)',
-                  color: '#ffffff',
-                }}
-                title="Generate instant talking points from live transcript"
-              >
-                <span>What to say</span>
-              </button>
-            )}
           </div>
 
           {/* Right: Persona/Model chip + Stealth badge + Controls */}
@@ -1030,14 +1141,14 @@ export function HudApp(): React.JSX.Element {
             <button
               type="button"
               onClick={() => setShowModelPicker((prev) => !prev)}
-              className="no-drag hidden sm:inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--field)] px-2.5 text-[11px] text-[var(--ink-2)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+              className="no-drag inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] bg-[var(--field)] px-2 text-[11px] text-[var(--ink-2)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
               title={`Switch model (${activeProviderMeta.label})`}
             >
               <span
-                className="h-1.5 w-1.5 rounded-full"
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
                 style={{ background: needsApiKey ? 'var(--orange)' : 'var(--green)' }}
               />
-              <span className="max-w-[115px] truncate font-mono font-medium">
+              <span className="max-w-[85px] sm:max-w-[125px] truncate font-mono font-medium">
                 {settings.providers[settings.activeProvider].model}
               </span>
               <ChevronDown
@@ -1095,7 +1206,10 @@ export function HudApp(): React.JSX.Element {
             {expanded && (
               <button
                 type="button"
-                onClick={() => setTallMode((prev) => !prev)}
+                onClick={() => {
+                  setCustomChatHeight(null);
+                  setTallMode((prev) => !prev);
+                }}
                 className="no-drag inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-[var(--ink-3)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
                 title={tallMode ? 'Compact height' : 'Expand height for long answers'}
               >
@@ -1237,7 +1351,7 @@ export function HudApp(): React.JSX.Element {
                   void handleAttachFiles(e.dataTransfer.files);
                 }
               }}
-              className={`glass-panel no-drag flex w-full flex-col overflow-hidden rounded-2xl ${
+              className={`glass-panel no-drag relative flex w-full flex-col overflow-hidden rounded-2xl ${
                 isDraggingFile ? 'ring-2 ring-[var(--accent)]' : ''
               }`}
             >
@@ -1454,6 +1568,29 @@ export function HudApp(): React.JSX.Element {
                     {isListening ? audioStatus || 'Live Listening' : 'Audio Transcript'}
                   </span>
                   <div className="flex items-center gap-2 normal-case">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !settings.stt.autoAnswerQuestions;
+                        void bridge
+                          .updateSettings({
+                            stt: { ...settings.stt, autoAnswerQuestions: next },
+                          })
+                          .then(setSettings);
+                      }}
+                      title="Automatically detect & answer questions from the other speaker without clicking"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium transition"
+                      style={
+                        settings.stt.autoAnswerQuestions
+                          ? { background: 'var(--green-tint)', color: 'var(--green)' }
+                          : { background: 'var(--field)', color: 'var(--ink-3)' }
+                      }
+                    >
+                      <Zap className="h-2.5 w-2.5" />
+                      <span>
+                        {settings.stt.autoAnswerQuestions ? 'Auto-Answer On' : 'Auto-Answer Off'}
+                      </span>
+                    </button>
                     <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-3)]">
                       <kbd className="rounded bg-[var(--field)] px-1.5 py-px font-mono text-[9.5px] text-[var(--ink-2)]">
                         Ctrl+⇧+↵
@@ -1478,8 +1615,12 @@ export function HudApp(): React.JSX.Element {
               {!showHistory && (
               <div
                 ref={messagesScrollRef}
-                className="stealth-scroll min-h-[92px] overflow-y-auto px-3.5 py-3 space-y-2.5 transition-[max-height] duration-150"
-                style={{ maxHeight: `${maxFeedHeight}px` }}
+                className="stealth-scroll min-h-[92px] overflow-y-auto px-3.5 py-3 space-y-2.5"
+                style={
+                  customChatHeight !== null
+                    ? { height: `${maxFeedHeight}px` }
+                    : { maxHeight: `${maxFeedHeight}px` }
+                }
               >
                 {unifiedFeed.length === 0 && activeInterimList.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-4 text-center">
@@ -1780,7 +1921,7 @@ export function HudApp(): React.JSX.Element {
                   );
                 })}
 
-                {settings.userContext.trim().length > 0 && (
+                {(settings.userContext.trim().length > 0 || (settings.userContextFiles?.length ?? 0) > 0) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1871,7 +2012,7 @@ export function HudApp(): React.JSX.Element {
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept=".txt,.md,.csv,.json,.pdf,.ts,.tsx,.js,.jsx,.py,.go,.rs,.java,.cs,.sql,.yaml,.yml,.xml,.log,.html,.css,image/*"
+                  accept=".txt,.md,.csv,.json,.pdf,.docx,.ts,.tsx,.js,.jsx,.py,.go,.rs,.java,.cs,.sql,.yaml,.yml,.xml,.log,.html,.css,image/*"
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files?.length) {
@@ -1976,6 +2117,36 @@ export function HudApp(): React.JSX.Element {
                     <Send className="h-3.5 w-3.5" />
                   </button>
                 )}
+              </div>
+
+              {/* Frameless Drag-Resize Handles (keeps Windows 11 transparency intact; double-click resets size) */}
+              <div
+                onPointerDown={(e) => startResizeDrag('left', e)}
+                onDoubleClick={resetHudSize}
+                title="Drag to resize width · Double-click to reset"
+                className="no-drag absolute inset-y-2 left-0 z-20 w-1.5 cursor-ew-resize"
+              />
+              <div
+                onPointerDown={(e) => startResizeDrag('right', e)}
+                onDoubleClick={resetHudSize}
+                title="Drag to resize width · Double-click to reset"
+                className="no-drag absolute inset-y-2 right-0 z-20 w-1.5 cursor-ew-resize"
+              />
+              <div
+                onPointerDown={(e) => startResizeDrag('bottom', e)}
+                onDoubleClick={resetHudSize}
+                title="Drag to resize height · Double-click to reset"
+                className="no-drag absolute inset-x-3 bottom-0 z-20 h-1.5 cursor-ns-resize"
+              />
+              <div
+                onPointerDown={(e) => startResizeDrag('corner', e)}
+                onDoubleClick={resetHudSize}
+                title="Drag to resize · Double-click to reset"
+                className="no-drag absolute right-0 bottom-0 z-30 flex h-4 w-4 cursor-nwse-resize items-end justify-end p-1 text-[var(--ink-3)] opacity-40 transition hover:opacity-100"
+              >
+                <svg width="8" height="8" viewBox="0 0 8 8" fill="none" aria-hidden="true">
+                  <path d="M7 1L1 7M7 4.5L4.5 7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                </svg>
               </div>
             </motion.div>
           )}

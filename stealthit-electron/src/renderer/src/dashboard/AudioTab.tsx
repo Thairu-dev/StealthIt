@@ -461,6 +461,24 @@ export function AudioTab({
           </label>
         </div>
 
+        {/* Hands-Free Auto-Answer Toggle */}
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--line)] bg-[var(--inset)] px-3.5 py-2.5 transition hover:border-[var(--line-strong)]">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-[var(--ink)]">
+              Auto-Answer Detected Questions (Hands-Free)
+            </div>
+            <div className="text-[11px] text-[var(--ink-2)]">
+              Automatically generates a suggested reply whenever the other speaker asks a real interview or meeting question during live listening (12s cooldown, ignores small talk).
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={Boolean(stt.autoAnswerQuestions)}
+            onChange={(e) => void updateStt({ autoAnswerQuestions: e.target.checked })}
+            className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
+          />
+        </label>
+
         {/* Microphone Selector & VAD Controls */}
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, CheckCircle2, Crop, Plus, RotateCcw, Sparkles, Trash2, Upload } from 'lucide-react';
+import { Camera, CheckCircle2, Crop, FileText, Plus, RotateCcw, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { DEFAULT_SCREEN_CAPTURE_PROMPT, SCREEN_CAPTURE_PRESETS } from '@shared/defaults';
 import type { AppSettings, PersonaPreset } from '@shared/types';
 import { InfoTooltip } from '../components/InfoTooltip';
@@ -272,7 +272,7 @@ export function PersonasTab({
               <input
                 ref={contextFileRef}
                 type="file"
-                accept=".txt,.md,.csv,.json,.pdf"
+                accept=".txt,.md,.csv,.json,.pdf,.docx"
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -282,14 +282,24 @@ export function PersonasTab({
                   void readAttachmentFile(file)
                     .then((parsed) => {
                       if (parsed.kind !== 'text') {
-                        setImportError('Please select a text, Markdown, CSV, JSON, or PDF file.');
+                        setImportError('Please select a text, Markdown, Word (.docx), CSV, JSON, or PDF file.');
                         return;
                       }
-                      const combined = contextDraft.trim()
-                        ? `${contextDraft.trim()}\n\n--- ${parsed.name} ---\n${parsed.content}`
-                        : parsed.content;
-                      setContextDraft(combined);
-                      void onUpdateSettings({ userContext: combined });
+                      const existing = settings.userContextFiles ?? [];
+                      const withoutSameName = existing.filter((f) => f.name !== parsed.name);
+                      const nextFiles = [
+                        ...withoutSameName,
+                        {
+                          id: parsed.id,
+                          name: parsed.name,
+                          content: parsed.content,
+                          addedAt: Date.now(),
+                        },
+                      ].slice(-4);
+                      void onUpdateSettings({
+                        userContextFiles: nextFiles,
+                        attachUserContext: true,
+                      });
                     })
                     .catch((err: unknown) => {
                       setImportError(
@@ -302,7 +312,7 @@ export function PersonasTab({
                 type="button"
                 onClick={() => contextFileRef.current?.click()}
                 className="bui-btn inline-flex cursor-pointer items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[var(--ink-2)] hover:bg-[var(--hover)] hover:text-[var(--ink)]"
-                title="Import text from a resume, brief, or notes file"
+                title="Upload a resume, brief, or notes file (.docx, .pdf, .txt, .md)"
               >
                 <Upload className="h-3 w-3 text-[var(--accent)]" />
                 <span>Import File</span>
@@ -314,6 +324,40 @@ export function PersonasTab({
             <p className="text-[11px]" style={{ color: 'var(--red)' }}>
               {importError}
             </p>
+          )}
+          {(settings.userContextFiles?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {(settings.userContextFiles ?? []).map((doc) => (
+                <span
+                  key={doc.id}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--accent-tint)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-ink)] transition ${
+                    settings.attachUserContext === false ? 'opacity-50' : ''
+                  }`}
+                  title={`${doc.name} (${doc.content.length.toLocaleString()} chars extracted)`}
+                >
+                  <FileText className="h-3 w-3 shrink-0" />
+                  <span className="max-w-[200px] truncate">{doc.name}</span>
+                  <span className="font-mono text-[10px] opacity-75">
+                    {doc.content.length >= 1000
+                      ? `${(doc.content.length / 1000).toFixed(1)}k`
+                      : `${doc.content.length}c`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextFiles = (settings.userContextFiles ?? []).filter(
+                        (f) => f.id !== doc.id
+                      );
+                      void onUpdateSettings({ userContextFiles: nextFiles });
+                    }}
+                    title={`Remove ${doc.name}`}
+                    className="ml-0.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded hover:bg-[var(--surface)]/60"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
           )}
           <textarea
             rows={4}

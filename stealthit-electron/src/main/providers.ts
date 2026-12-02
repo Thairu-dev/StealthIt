@@ -66,6 +66,25 @@ export function extractGeminiSseDelta(line: string): string | null {
   }
 }
 
+export function extractGeminiSseFinishReason(line: string): string | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('data:')) return null;
+  const payload = trimmed.slice(5).trim();
+  if (!payload) return null;
+  try {
+    const parsed = JSON.parse(payload) as {
+      candidates?: Array<{ finishReason?: string }>;
+    };
+    const reason = parsed.candidates?.[0]?.finishReason;
+    if (reason && reason !== 'STOP' && reason !== 'FINISH_REASON_UNSPECIFIED') {
+      return reason;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function extractOllamaNdjsonDelta(line: string): string | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
@@ -82,12 +101,28 @@ export function extractOllamaNdjsonDelta(line: string): string | null {
 async function consumeLineStream(
   body: ReadableStream<Uint8Array>,
   extractor: (line: string) => string | null,
-  onChunk: (delta: string) => void
+  onChunk: (delta: string) => void,
+  finishReasonExtractor?: (line: string) => string | null,
+  onFinishReason?: (reason: string) => void
 ): Promise<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let fullText = '';
+
+  const processLine = (line: string): void => {
+    const delta = extractor(line);
+    if (delta) {
+      fullText += delta;
+      onChunk(delta);
+    }
+    if (finishReasonExtractor && onFinishReason) {
+      const reason = finishReasonExtractor(line);
+      if (reason) {
+        onFinishReason(reason);
+      }
+    }
+  };
 
   while (true) {
     const { value, done } = await reader.read();
@@ -98,21 +133,13 @@ async function consumeLineStream(
     while (newlineIdx !== -1) {
       const line = buffer.slice(0, newlineIdx);
       buffer = buffer.slice(newlineIdx + 1);
-      const delta = extractor(line);
-      if (delta) {
-        fullText += delta;
-        onChunk(delta);
-      }
+      processLine(line);
       newlineIdx = buffer.indexOf('\n');
     }
   }
 
   if (buffer.trim()) {
-    const delta = extractor(buffer);
-    if (delta) {
-      fullText += delta;
-      onChunk(delta);
-    }
+    processLine(buffer);
   }
 
   return fullText;
@@ -129,10 +156,20 @@ export async function streamAIResponse(params: {
   assembled: AssembledPrompt;
   signal: AbortSignal;
   onChunk: (delta: string) => void;
+  onFinishReason?: (reason: string) => void;
   providerOverride?: AIProviderId;
   modelOverride?: string;
 }): Promise<string> {
-  const { settings, store, assembled, signal, onChunk, providerOverride, modelOverride } = params;
+  const {
+    settings,
+    store,
+    assembled,
+    signal,
+    onChunk,
+    onFinishReason,
+    providerOverride,
+    modelOverride,
+  } = params;
   const providerId = providerOverride ?? settings.activeProvider;
   const baseConfig = settings.providers[providerId];
   const config = modelOverride ? { ...baseConfig, model: modelOverride } : baseConfig;
@@ -309,7 +346,13 @@ export async function streamAIResponse(params: {
       throw new Error(`Gemini error (${res.status}): ${errText.slice(0, 300)}`);
     }
 
-    return consumeLineStream(res.body, extractGeminiSseDelta, onChunk);
+    return consumeLineStream(
+      res.body,
+      extractGeminiSseDelta,
+      onChunk,
+      extractGeminiSseFinishReason,
+      onFinishReason
+    );
   }
 
   // Ollama local

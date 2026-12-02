@@ -73,6 +73,8 @@ export interface STTConfig {
   micDeviceId: string;
   vadSilenceMs: number;
   vadThreshold: number;
+  /** Automatically detect & answer questions from the other speaker during live listening */
+  autoAnswerQuestions?: boolean;
 }
 
 export interface StealthSettings {
@@ -103,6 +105,13 @@ export interface LogEntry {
   meta?: Record<string, string | number | boolean>;
 }
 
+export interface ContextFileRecord {
+  id: string;
+  name: string;
+  content: string;
+  addedAt: number;
+}
+
 export interface AppSettings {
   activeProvider: AIProviderId;
   providers: Record<AIProviderId, ProviderConfig>;
@@ -110,7 +119,8 @@ export interface AppSettings {
   stt: STTConfig;
   stealth: StealthSettings;
   activePersonaId: string;
-  userContext: string; // Resume, role, meeting notes, product sheet
+  userContext: string; // Manual notes: role, meeting agenda, custom instructions
+  userContextFiles?: ContextFileRecord[]; // Uploaded resumes, briefs, docs (.docx/.pdf/.txt/.md)
   attachUserContext: boolean; // Attached by default; can be toggled off on the HUD
   screenCapturePrompt: string; // Default prompt used for Ctrl+Enter & Analyze Screen
   captureRegion: boolean; // When on, captures only the saved screen area
@@ -224,6 +234,7 @@ export interface UpdateCheckResult {
   currentVersion: string;
   latestVersion: string;
   updateAvailable: boolean;
+  isPackaged?: boolean;
   releaseUrl: string;
   downloadUrl: string;
   releaseName?: string;

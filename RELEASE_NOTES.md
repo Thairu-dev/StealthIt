@@ -1,21 +1,23 @@
-## 🚀 StealthIt v3.0.6-beta
+## 🚀 StealthIt v3.0.7-beta
 
-Welcome to **StealthIt v3.0.6-beta** — an invisible, local-first AI meeting & desktop assistant built with Electron, React, TypeScript, and native Windows stealth APIs.
+Welcome to **StealthIt v3.0.7-beta** — an invisible, local-first AI meeting & desktop assistant built with Electron, React, TypeScript, and native Windows stealth APIs.
 
-### 🆕 What's New in v3.0.6-beta
-- **Removed Faint Dark Box Around Floating HUD:** Tightened `--shadow-overlay` so the transparent HUD's drop shadow never clips against the `BrowserWindow` bounds, eliminating the faint dark halo around the floating pill and expanded panel.
+### 🆕 What's New in v3.0.7-beta
+- **Hands-Free Auto-Answer in Listening Mode:** New 1-click **`Auto-Answer`** toggle in the HUD `Live Listening` bar (and **Dashboard → Audio**). Automatically detects direct interview/meeting questions from the other speaker, ignores small talk/mic checks, and streams tailored spoken replies with zero clicks (1.6s debounce + 12s cooldown).
+- **Frameless Resizable HUD:** Drag the **left edge**, **right edge**, **bottom edge**, or **bottom-right corner** to resize the HUD freely while keeping Windows 11 transparency intact (double-click any edge to reset; width persists across restarts; auto-grows cleanly by default).
+- **Word (`.docx`) Resume & Document Import + Uploaded File Chips:** Full zero-dependency `.docx` text extraction alongside `.pdf`, `.txt`, and `.md` in both **Personas & Context** and the HUD. Uploaded resumes now appear as removable file chips separate from your manual notes, and both are sent silently to the AI when `Context On` is active.
+- **Unified Conversation Timeline in Dashboard History:** The **Conversation** tab and Markdown exports now interleave live audio transcripts and AI replies chronologically so you can review the full meeting flow (with the dedicated **Transcript** tab preserved alongside it).
+- **Cleaner HUD Toolbar & Gemini Early-Stop Detection:** Compact **`Assist`** button, always-visible model selector at any HUD width, explicit `finishReason` warning logs & inline notice if Gemini stops early (`RECITATION` / `SAFETY` / `MAX_TOKENS`), and source-aware update banner (`Copy git pull && npm install` when running from source).
 
-### ✨ Recent Highlights (v3.0.5-beta & Core)
-- **Fixed Intermittent `fetch failed` & Stuttering Streams:** Switched AI provider requests to Electron's native Chromium network stack (`net.fetch`) with HTTP/2 multiplexing, Happy Eyeballs IPv4/IPv6 failover, 1-shot automatic retry on transient `503`/socket drops, and fuller error logging.
-- **In-App Update Notifier:** Automatically checks GitHub Releases on launch and shows an **Update Available** pill & banner in the Dashboard (plus click-to-check on the version badge).
-- **Faster Vision & Gemini Streaming:** **Fast Mode (Low Thinking)** for Google Gemini + optimized full-screen capture compression (`1440px` JPEG `80`, Saved Regions up to `1920px` JPEG `85`).
-- **Unified Chat & Live Transcript Flow:** Live audio transcripts and AI responses flow together chronologically inside one screen-clamped scrollable feed with clean bubbles, 30s turn-merging, and seam deduplication — plus **In-HUD History & Resume**.
+### ✨ Core Highlights
 - **True Stealth Mode (`WDA_EXCLUDEFROMCAPTURE`):** Hidden from taskbar and screen sharing (Zoom, Teams, Google Meet, Discord, OBS), plus **Ghost Click-Through Mode** (`Ctrl+Shift+T`) and **KaTeX Math Rendering**.
+- **Fast Vision & Resilient Streaming:** Electron native `net.fetch` (HTTP/2 + Happy Eyeballs), 1-shot transient retry, Gemini **Fast Mode (Low Thinking)**, and optimized full-screen capture compression (`1440px` JPEG `80`, Saved Regions up to `1920px`).
 - **Dual-Channel Live Audio:** Deepgram Live, Groq Whisper (free tier), OpenAI Whisper, Google Gemini Audio, and Local Offline Whisper (`Systran/faster-whisper-base.en` default with CPU/GPU model selector & 1-click copy setup commands).
+- **In-App Update Notifier & Activity Logs:** Automatic GitHub Releases check + opt-in Beta diagnostics & 1-click GitHub Bug Reports.
 
 ### 📦 Downloads (Windows 10 / 11 x64)
-- **`StealthIt-3.0.6-beta-Setup-x64.exe`** — Standard Windows installer
-- **`StealthIt-3.0.6-beta-Portable-x64.exe`** — Standalone portable app (no installation required)
+- **`StealthIt-3.0.7-beta-Setup-x64.exe`** — Standard Windows installer
+- **`StealthIt-3.0.7-beta-Portable-x64.exe`** — Standalone portable app (no installation required)
 
 > **Windows SmartScreen Note:** Because Beta builds are currently unsigned, Windows may show a SmartScreen warning on first launch. Click **More info → Run anyway** to start StealthIt.
 

@@ -16,6 +16,7 @@ import {
   isEchoDuplicate,
 } from '../src/shared/wavEncoder';
 import { extractReliableWhisperText, filterWhisperHallucination } from '../src/main/stt';
+import { detectDirectQuestion } from '../src/shared/questionDetector';
 import { compareSemver } from '../src/shared/version';
 
 describe('Context assembly & transcript windowing', () => {
@@ -230,5 +231,17 @@ describe('Audio DSP & WAV encoder', () => {
     expect(compareSemver('v3.1.0-beta', '3.0.9-beta')).toBeGreaterThan(0);
     expect(compareSemver('3.0.5-beta', 'v3.0.5-beta')).toBe(0);
     expect(compareSemver('3.0.4-beta', '3.0.5-beta')).toBeLessThan(0);
+  });
+
+  it('detects real interview/meeting questions and ignores trivial filler', () => {
+    expect(
+      detectDirectQuestion("That's great. Can you tell me about a challenge you faced at work?")
+    ).toBe('Can you tell me about a challenge you faced at work?');
+    expect(detectDirectQuestion('Okay, tell me about yourself and your background.')).toBe(
+      'tell me about yourself and your background.'
+    );
+    expect(detectDirectQuestion('Can you hear me?')).toBeNull();
+    expect(detectDirectQuestion('Right?')).toBeNull();
+    expect(detectDirectQuestion('We will be in touch about the position shortly.')).toBeNull();
   });
 });

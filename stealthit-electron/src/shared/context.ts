@@ -69,10 +69,21 @@ export function assemblePromptContext(params: {
     'Always respond directly to the user’s actual message. Never invent or fabricate screen contents, open applications, participants, or meeting details that were not provided.',
   ];
 
-  if (settings.attachUserContext !== false && settings.userContext.trim()) {
-    systemParts.push(
-      `User background / meeting context (use silently when relevant):\n${settings.userContext.trim()}`
-    );
+  if (settings.attachUserContext !== false) {
+    const contextSections: string[] = [];
+    if (settings.userContext.trim()) {
+      contextSections.push(settings.userContext.trim());
+    }
+    for (const file of settings.userContextFiles ?? []) {
+      if (file.content.trim()) {
+        contextSections.push(`--- Uploaded Document: ${file.name} ---\n${file.content.trim()}`);
+      }
+    }
+    if (contextSections.length > 0) {
+      systemParts.push(
+        `User background / meeting context (use silently when relevant):\n${contextSections.join('\n\n')}`
+      );
+    }
   }
 
   const transcriptBlock = formatTranscriptWindow(transcript);

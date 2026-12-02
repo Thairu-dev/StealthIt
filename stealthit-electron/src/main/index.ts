@@ -133,6 +133,7 @@ function registerIpcHandlers(): void {
         currentVersion,
         latestVersion,
         updateAvailable,
+        isPackaged: app.isPackaged,
         releaseUrl,
         downloadUrl,
         releaseName: data.name || latestRaw || undefined,
@@ -308,14 +309,18 @@ function registerIpcHandlers(): void {
         }, timeoutMs);
       }
 
+      let abnormalFinishReason: string | null = null;
       try {
-        const fullText = await streamAIResponse({
+        let fullText = await streamAIResponse({
           settings,
           store,
           assembled,
           signal: attemptController.signal,
           providerOverride: providerId,
           modelOverride: modelName,
+          onFinishReason: (reason) => {
+            abnormalFinishReason = reason;
+          },
           onChunk: (delta) => {
             if (firstTokenAt === null) {
               firstTokenAt = Date.now();
@@ -330,6 +335,19 @@ function registerIpcHandlers(): void {
             }
           },
         });
+        if (abnormalFinishReason) {
+          logger.warn('ai', 'AI response stopped early', {
+            provider: providerId,
+            model: modelName,
+            finishReason: abnormalFinishReason,
+            chars: fullText.length,
+          });
+          const note = `\n\n*(Stopped early by ${providerId}: \`${abnormalFinishReason}\` — click Retry)*`;
+          fullText += note;
+          if (!sender.isDestroyed()) {
+            sender.send('ai:chunk', { requestId, delta: note });
+          }
+        }
         logger.info('ai', 'AI request completed', {
           provider: providerId,
           model: modelName,

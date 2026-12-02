@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   Check,
+  Copy,
   Cpu,
   Download,
   ExternalLink,
@@ -83,6 +84,7 @@ export function DashboardApp(): React.JSX.Element {
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [upToDateFlash, setUpToDateFlash] = useState(false);
+  const [copiedGitCmd, setCopiedGitCmd] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('stealthit:sidebar-collapsed') === '1';
@@ -462,15 +464,40 @@ export function DashboardApp(): React.JSX.Element {
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void bridge.openExternal(updateInfo.downloadUrl)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
-                  style={{ background: 'var(--accent)' }}
-                >
-                  <Download className="h-3 w-3" />
-                  <span>Download Installer</span>
-                </button>
+                {updateInfo.isPackaged === false ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText('git pull && npm install');
+                      setCopiedGitCmd(true);
+                      window.setTimeout(() => setCopiedGitCmd(false), 1800);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
+                    style={{ background: 'var(--accent)' }}
+                  >
+                    {copiedGitCmd ? (
+                      <>
+                        <Check className="h-3 w-3" />
+                        <span>Copied git pull &amp;&amp; npm install</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span>Copy git pull &amp;&amp; npm install</span>
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void bridge.openExternal(updateInfo.downloadUrl)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
+                    style={{ background: 'var(--accent)' }}
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Download Installer</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void bridge.openExternal(updateInfo.releaseUrl)}

@@ -130,6 +130,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     micDeviceId: 'default',
     vadSilenceMs: 1100,
     vadThreshold: 0.026,
+    autoAnswerQuestions: false,
   },
   stealth: {
     contentProtection: true,
@@ -140,6 +141,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   activePersonaId: 'general',
   userContext: '',
+  userContextFiles: [],
   attachUserContext: true,
   screenCapturePrompt: DEFAULT_SCREEN_CAPTURE_PROMPT,
   captureRegion: false,
