@@ -1,5 +1,7 @@
 import { app, desktopCapturer, ipcMain, session, shell } from 'electron';
 import { randomUUID } from 'crypto';
+import { createWriteStream } from 'fs';
+import { basename, join } from 'path';
 import { assemblePromptContext } from '@shared/context';
 import { compareSemver } from '@shared/version';
 import type {
@@ -149,6 +151,77 @@ function registerIpcHandlers(): void {
         error: formatNetworkError(err, 'Could not check for updates.'),
       };
     }
+  });
+  let lastDownloadedInstallerPath: string | null = null;
+  ipcMain.handle(
+    'app:download-update',
+    async (event, rawUrl: string): Promise<{ ok: boolean; filePath?: string; error?: string }> => {
+      try {
+        const parsed = new URL(rawUrl);
+        if (
+          parsed.protocol !== 'https:' ||
+          parsed.hostname !== 'github.com' ||
+          !parsed.pathname.startsWith('/Thairu-dev/StealthIt/releases/download/')
+        ) {
+          return { ok: false, error: 'Invalid release download URL.' };
+        }
+        const fileName = basename(parsed.pathname).replace(/[^a-zA-Z0-9._-]/g, '_');
+        if (!fileName.toLowerCase().endsWith('.exe')) {
+          return { ok: false, error: 'Release asset is not a Windows installer.' };
+        }
+
+        const destPath = join(app.getPath('downloads'), fileName);
+        const res = await appFetch(parsed.toString(), {
+          headers: { 'User-Agent': `StealthIt/${app.getVersion()}` },
+        });
+        if (!res.ok || !res.body) {
+          return { ok: false, error: `Download failed (HTTP ${res.status}).` };
+        }
+
+        const totalBytes = Number(res.headers.get('content-length')) || 0;
+        let receivedBytes = 0;
+        const reader = res.body.getReader();
+        const fileStream = createWriteStream(destPath);
+        const sender = event.sender;
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              fileStream.write(Buffer.from(value));
+              receivedBytes += value.byteLength;
+              if (!sender.isDestroyed()) {
+                const percent =
+                  totalBytes > 0 ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : 0;
+                sender.send('app:update-download-progress', {
+                  percent,
+                  receivedBytes,
+                  totalBytes,
+                });
+              }
+            }
+          }
+          await new Promise<void>((resolve, reject) => {
+            fileStream.end(() => resolve());
+            fileStream.on('error', reject);
+          });
+        } catch (streamErr) {
+          fileStream.destroy();
+          throw streamErr;
+        }
+
+        lastDownloadedInstallerPath = destPath;
+        logger.info('system', 'Downloaded StealthIt update installer', { file: fileName });
+        return { ok: true, filePath: destPath };
+      } catch (err) {
+        return { ok: false, error: formatNetworkError(err, 'Failed to download update.') };
+      }
+    }
+  );
+  ipcMain.handle('app:launch-update', async (_e, filePath: string) => {
+    if (!lastDownloadedInstallerPath || filePath !== lastDownloadedInstallerPath) return;
+    await shell.openPath(lastDownloadedInstallerPath);
   });
   ipcMain.handle('app:quit', () => {
     windows.quit();

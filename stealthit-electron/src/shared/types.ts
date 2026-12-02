@@ -242,6 +242,12 @@ export interface UpdateCheckResult {
   error?: string;
 }
 
+export interface UpdateDownloadProgressEvent {
+  percent: number; // 0 - 100
+  receivedBytes: number;
+  totalBytes: number;
+}
+
 export interface StealthItBridge {
   // Window & Stealth
   getStealthStatus: () => Promise<StealthStatus>;
@@ -258,6 +264,8 @@ export interface StealthItBridge {
   openExternal: (url: string) => Promise<void>;
   getAppVersion: () => Promise<string>;
   checkForUpdate: () => Promise<UpdateCheckResult>;
+  downloadUpdate: (url: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  launchDownloadedUpdate: (filePath: string) => Promise<void>;
   quitApp: () => Promise<void>;
 
   // Screen Capture
@@ -306,4 +314,5 @@ export interface StealthItBridge {
   onStealthStatusChanged: (cb: (status: StealthStatus) => void) => () => void;
   onDashboardTab: (cb: (tab: string) => void) => () => void;
   onDashboardMaximized: (cb: (maximized: boolean) => void) => () => void;
+  onUpdateDownloadProgress: (cb: (event: UpdateDownloadProgressEvent) => void) => () => void;
 }

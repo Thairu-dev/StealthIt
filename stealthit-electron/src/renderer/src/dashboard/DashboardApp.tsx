@@ -85,6 +85,10 @@ export function DashboardApp(): React.JSX.Element {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [upToDateFlash, setUpToDateFlash] = useState(false);
   const [copiedGitCmd, setCopiedGitCmd] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [downloadPercent, setDownloadPercent] = useState(0);
+  const [downloadedPath, setDownloadedPath] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('stealthit:sidebar-collapsed') === '1';
@@ -154,11 +158,16 @@ export function DashboardApp(): React.JSX.Element {
       setIsMaximized(maximized);
     });
 
+    const unsubDownload = bridge.onUpdateDownloadProgress((prog) => {
+      setDownloadPercent(prog.percent);
+    });
+
     return () => {
       unsubTab();
       unsubSettings();
       unsubStealth();
       unsubMaximized();
+      unsubDownload();
     };
   }, [bridge]);
 
@@ -189,6 +198,30 @@ export function DashboardApp(): React.JSX.Element {
       }
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadInstaller = async (): Promise<void> => {
+    if (!updateInfo?.downloadUrl || downloadingUpdate) return;
+    if (!updateInfo.downloadUrl.toLowerCase().endsWith('.exe')) {
+      void bridge.openExternal(updateInfo.releaseUrl);
+      return;
+    }
+    setDownloadingUpdate(true);
+    setDownloadPercent(0);
+    setDownloadError(null);
+    try {
+      const res = await bridge.downloadUpdate(updateInfo.downloadUrl);
+      if (res.ok && res.filePath) {
+        setDownloadedPath(res.filePath);
+        setDownloadPercent(100);
+      } else {
+        setDownloadError(res.error || 'Download failed.');
+      }
+    } catch {
+      setDownloadError('Download failed.');
+    } finally {
+      setDownloadingUpdate(false);
     }
   };
 
@@ -243,14 +276,39 @@ export function DashboardApp(): React.JSX.Element {
           {updateInfo?.updateAvailable && (
             <button
               type="button"
-              onClick={() => void bridge.openExternal(updateInfo.downloadUrl)}
+              onClick={() => {
+                setUpdateDismissed(false);
+                if (downloadedPath) {
+                  void bridge.launchDownloadedUpdate(downloadedPath);
+                } else if (updateInfo.isPackaged !== false) {
+                  void handleDownloadInstaller();
+                }
+              }}
               onDoubleClick={(e) => e.stopPropagation()}
-              title={`Download StealthIt v${updateInfo.latestVersion}`}
+              title={
+                downloadedPath
+                  ? `Run StealthIt v${updateInfo.latestVersion} installer`
+                  : `Update to StealthIt v${updateInfo.latestVersion}`
+              }
               className="no-drag inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2 py-0.5 text-[10.5px] font-semibold transition hover:opacity-90"
-              style={{ background: 'var(--accent-tint)', color: 'var(--accent-ink)' }}
+              style={
+                downloadedPath
+                  ? { background: 'var(--green-tint)', color: 'var(--green)' }
+                  : { background: 'var(--accent-tint)', color: 'var(--accent-ink)' }
+              }
             >
-              <ArrowUpCircle className="h-3 w-3" />
-              <span>Update v{updateInfo.latestVersion}</span>
+              {downloadingUpdate ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ArrowUpCircle className="h-3 w-3" />
+              )}
+              <span>
+                {downloadedPath
+                  ? `Install v${updateInfo.latestVersion}`
+                  : downloadingUpdate
+                    ? `Downloading ${downloadPercent}%`
+                    : `Update v${updateInfo.latestVersion}`}
+              </span>
             </button>
           )}
           <span
@@ -487,15 +545,35 @@ export function DashboardApp(): React.JSX.Element {
                       </>
                     )}
                   </button>
+                ) : downloadedPath ? (
+                  <button
+                    type="button"
+                    onClick={() => void bridge.launchDownloadedUpdate(downloadedPath)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
+                    style={{ background: 'var(--green)' }}
+                  >
+                    <ArrowUpCircle className="h-3 w-3" />
+                    <span>Install Update</span>
+                  </button>
                 ) : (
                   <button
                     type="button"
-                    onClick={() => void bridge.openExternal(updateInfo.downloadUrl)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
+                    disabled={downloadingUpdate}
+                    onClick={() => void handleDownloadInstaller()}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-75"
                     style={{ background: 'var(--accent)' }}
                   >
-                    <Download className="h-3 w-3" />
-                    <span>Download Installer</span>
+                    {downloadingUpdate ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>Downloading… {downloadPercent}%</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-3 w-3" />
+                        <span>{downloadError ? 'Retry Download' : 'Download Installer'}</span>
+                      </>
+                    )}
                   </button>
                 )}
                 <button

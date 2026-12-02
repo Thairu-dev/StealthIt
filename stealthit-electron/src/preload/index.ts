@@ -13,6 +13,7 @@ import type {
   StealthItBridge,
   StealthStatus,
   TranscribeChunkRequest,
+  UpdateDownloadProgressEvent,
 } from '@shared/types';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -43,6 +44,9 @@ const bridge: StealthItBridge = {
   openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
   getAppVersion: () => ipcRenderer.invoke('app:version'),
   checkForUpdate: () => ipcRenderer.invoke('app:check-update'),
+  downloadUpdate: (url: string) => ipcRenderer.invoke('app:download-update', url),
+  launchDownloadedUpdate: (filePath: string) =>
+    ipcRenderer.invoke('app:launch-update', filePath),
   quitApp: () => ipcRenderer.invoke('app:quit'),
 
   // Screen Capture
@@ -94,6 +98,8 @@ const bridge: StealthItBridge = {
   onDashboardTab: (cb: (tab: string) => void) => subscribe('dashboard:tab', cb),
   onDashboardMaximized: (cb: (maximized: boolean) => void) =>
     subscribe('dashboard:maximized', cb),
+  onUpdateDownloadProgress: (cb: (event: UpdateDownloadProgressEvent) => void) =>
+    subscribe('app:update-download-progress', cb),
 };
 
 contextBridge.exposeInMainWorld('stealthit', bridge);
