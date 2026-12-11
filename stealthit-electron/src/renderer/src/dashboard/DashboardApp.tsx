@@ -3,10 +3,10 @@ import {
   ArrowUpCircle,
   Check,
   Copy,
-  Cpu,
   Download,
   ExternalLink,
   History,
+  KeyRound,
   Loader2,
   Maximize2,
   Mic,
@@ -48,16 +48,26 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'sessions', label: 'Sessions', icon: History },
-  { id: 'providers', label: 'API Keys', icon: Cpu },
+  { id: 'providers', label: 'API Keys', icon: KeyRound },
   { id: 'audio', label: 'Audio & Voice', icon: Mic },
   { id: 'personas', label: 'Personas & Context', icon: UserCircle },
   { id: 'stealth', label: 'Stealth Mode', icon: ShieldCheck },
   { id: 'logs', label: 'Logs', icon: ScrollText },
 ];
 
+const VALID_TABS: TabId[] = ['sessions', 'providers', 'audio', 'personas', 'stealth', 'logs'];
+
 export function DashboardApp(): React.JSX.Element {
   const bridge = useMemo(() => getBridge(), []);
-  const [activeTab, setActiveTab] = useState<TabId>('providers');
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    try {
+      const saved = window.localStorage.getItem('stealthit:dashboard-tab') as TabId | null;
+      if (saved && VALID_TABS.includes(saved)) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'providers';
+  });
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [secrets, setSecrets] = useState<SecretStatusMap>({
     openai: false,
@@ -113,6 +123,14 @@ export function DashboardApp(): React.JSX.Element {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', settings.theme !== 'light');
   }, [settings.theme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stealthit:dashboard-tab', activeTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     const loadAll = async (): Promise<void> => {

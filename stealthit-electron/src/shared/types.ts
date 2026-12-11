@@ -7,6 +7,8 @@ export type STTProviderId =
   | 'gemini-audio'
   | 'local-whisper';
 
+export type TTSProviderId = 'openai-tts' | 'gemini-tts' | 'deepgram-tts' | 'browser' | 'local-tts';
+
 export type SpeakerRole = 'them' | 'you';
 
 export interface TranscriptSegment {
@@ -77,6 +79,34 @@ export interface STTConfig {
   autoAnswerQuestions?: boolean;
 }
 
+export interface TTSConfig {
+  /** Autonomous Voice Mode: automatically read AI replies aloud when Auto-Answer fires */
+  enabled: boolean;
+  provider: TTSProviderId;
+  voice: string;
+  model: string;
+  speed: number; // 0.75 - 1.5
+  volume?: number; // 0.5 - 2.0 (1.0 = 100%, >1.0 applies soft-limited GainNode boost)
+  /** Stop speaking immediately if the other person talks over a response (default true) */
+  bargeIn?: boolean;
+  voiceInstructions?: string;
+  localUrl: string;
+  outputDeviceId: string; // 'default' or MediaDeviceInfo.deviceId (setSinkId)
+}
+
+export interface SynthesizeSpeechRequest {
+  text: string;
+  providerOverride?: TTSProviderId;
+  voiceOverride?: string;
+  speedOverride?: number;
+}
+
+export interface SynthesizeSpeechResult {
+  audioBase64?: string;
+  mimeType?: string;
+  error?: string;
+}
+
 export interface StealthSettings {
   contentProtection: boolean;
   clickThrough: boolean;
@@ -117,6 +147,7 @@ export interface AppSettings {
   providers: Record<AIProviderId, ProviderConfig>;
   fallback: FallbackConfig;
   stt: STTConfig;
+  tts: TTSConfig;
   stealth: StealthSettings;
   activePersonaId: string;
   userContext: string; // Manual notes: role, meeting agenda, custom instructions
@@ -218,6 +249,21 @@ export interface CaptureResult {
   displayLabel: string;
 }
 
+export interface ProcessMetricSummary {
+  type: string;
+  pid: number;
+  cpuPercent: number;
+  ramMb: number;
+}
+
+export interface ResourceMetrics {
+  totalRamMb: number;
+  totalCpuPercent: number;
+  processCount: number;
+  uptimeSec: number;
+  processes: ProcessMetricSummary[];
+}
+
 export interface HotkeyActionEvent {
   action:
     | 'toggle-visibility'
@@ -298,9 +344,19 @@ export interface StealthItBridge {
   ) => Promise<{ ok: boolean; models: string[]; error?: string }>;
   fetchOllamaModels: (baseUrl: string) => Promise<string[]>;
   transcribeChunk: (req: TranscribeChunkRequest) => Promise<TranscribeChunkResult>;
+  fetchSttModels: (
+    provider: STTProviderId
+  ) => Promise<{ ok: boolean; models: string[]; error?: string }>;
+  synthesizeSpeech: (req: SynthesizeSpeechRequest) => Promise<SynthesizeSpeechResult>;
+  ttsSupportsStream: (provider: string) => Promise<boolean>;
+  startTtsStream: (streamId: string, req: SynthesizeSpeechRequest) => Promise<{ ok: boolean }>;
+  cancelTtsStream: (streamId: string) => Promise<void>;
+  onTtsStreamChunk: (cb: (event: { streamId: string; chunk: Uint8Array }) => void) => () => void;
+  onTtsStreamEnd: (cb: (event: { streamId: string; error?: string }) => void) => () => void;
 
-  // Logs
+  // Logs & System Metrics
   getLogs: () => Promise<LogEntry[]>;
+  getResourceMetrics: () => Promise<ResourceMetrics>;
   clearLogs: () => Promise<void>;
   openLogsFolder: () => Promise<void>;
   sendBetaLogs: (note?: string) => Promise<{ ok: boolean; message: string }>;

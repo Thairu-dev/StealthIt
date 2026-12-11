@@ -26,6 +26,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Volume2,
   X,
   Zap,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ import {
   QUICK_ACTIONS,
 } from '@shared/defaults';
 import { detectDirectQuestion } from '@shared/questionDetector';
+import { classifyDuringTts } from '@shared/ttsEchoFilter';
 import type {
   AppSettings,
   ChatMessage,
@@ -55,6 +57,8 @@ import { ThinkingTrace } from '../components/ThinkingTrace';
 import { DualAudioEngine } from '../lib/audioEngine';
 import { getBridge } from '../lib/bridge';
 import { readAttachmentFile, type AttachedFile } from '../lib/fileReader';
+import { ttsPlayer } from '../lib/ttsPlayer';
+import { useSmoothText } from '../lib/useSmoothText';
 
 function formatElapsed(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -94,12 +98,47 @@ function stitchTranscriptText(prevText: string, nextText: string): string {
   return `${a} ${b}`.trim();
 }
 
+function SmoothTranscriptBubble({
+  verified,
+  interim,
+  isMe,
+  live,
+}: {
+  verified: string;
+  interim?: string;
+  isMe: boolean;
+  live: boolean;
+}): React.JSX.Element {
+  const smoothVerified = useSmoothText(verified, live);
+  const smoothInterim = useSmoothText(interim ?? '', live);
+  return (
+    <div
+      className={`animate-fade-up w-full rounded-[10px] border border-[var(--line-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed transition-colors duration-200 ${
+        isMe ? 'bg-[var(--field)]' : 'bg-[var(--inset)]'
+      }`}
+    >
+      <span className="break-words text-[var(--ink)]">
+        {smoothVerified}
+        {smoothInterim ? (
+          <span className="italic text-[var(--ink-3)] transition-opacity duration-200">
+            {smoothVerified ? ' ' : ''}
+            {smoothInterim}
+          </span>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
 export function HudApp(): React.JSX.Element {
   const bridge = useMemo(() => getBridge(), []);
   const audioEngineRef = useRef<DualAudioEngine | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const feedContentRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef<boolean>(true);
+  const lastScrollTopRef = useRef<number>(0);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -157,6 +196,7 @@ export function HudApp(): React.JSX.Element {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<string>('');
 
@@ -184,7 +224,15 @@ export function HudApp(): React.JSX.Element {
   const streamStartedAtRef = useRef<number>(0);
   const autoAnswerTimerRef = useRef<number | null>(null);
   const lastAutoAnswerAtRef = useRef<number>(0);
-  const lastAutoAnsweredRef = useRef<string>('');
+  const answeredQuestionsRef = useRef<Set<string>>(new Set());
+  const lastAnsweredBubbleRef = useRef<{ id: string; len: number }>({ id: '', len: 0 });
+  const pendingAutoQuestionRef = useRef<string | null>(null);
+  const speakingMsgIdRef = useRef<string | null>(speakingMsgId);
+  speakingMsgIdRef.current = speakingMsgId;
+  const autoSpeakNextReqRef = useRef<boolean>(false);
+  const autoSpeakReqIdRef = useRef<string | null>(null);
+  const streamTtsIdRef = useRef<number | null>(null);
+  const streamTtsBufferRef = useRef<string>('');
   const hudWidthRef = useRef<number>(hudWidth);
   hudWidthRef.current = hudWidth;
 
@@ -278,11 +326,53 @@ export function HudApp(): React.JSX.Element {
     return () => window.clearInterval(timer);
   }, [isListening]);
 
-  // Auto-scroll unified conversation & live transcript as new items arrive
+  // Smooth stick-to-bottom scrolling: tracks content height changes cleanly without
+  // fighting Chromium's native smooth-scroll animation on rapid streaming updates.
   useEffect(() => {
     if (!expanded) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, transcript, interimSegments]);
+    const scroller = messagesScrollRef.current;
+    const content = feedContentRef.current;
+    if (!scroller || !content) return;
+
+    let rafId = 0;
+    const pinIfNearBottom = (): void => {
+      if (!isNearBottomRef.current) return;
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        scroller.scrollTop = scroller.scrollHeight;
+        lastScrollTopRef.current = scroller.scrollTop;
+      });
+    };
+
+    const observer = new ResizeObserver(pinIfNearBottom);
+    observer.observe(content);
+    pinIfNearBottom();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [expanded, showHistory]);
+
+  // Keep pinned whenever new messages, streaming chunks, or transcript updates arrive
+  useEffect(() => {
+    if (!expanded || !isNearBottomRef.current) return;
+    const scroller = messagesScrollRef.current;
+    if (!scroller) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      scroller.scrollTop = scroller.scrollHeight;
+      lastScrollTopRef.current = scroller.scrollTop;
+      raf2 = requestAnimationFrame(() => {
+        scroller.scrollTop = scroller.scrollHeight;
+        lastScrollTopRef.current = scroller.scrollTop;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [expanded, messages, transcript, interimSegments]);
 
   // When expanding from collapsed state, jump straight to the latest message/transcript line
   useEffect(() => {
@@ -314,6 +404,10 @@ export function HudApp(): React.JSX.Element {
 
     if (audioEngineRef.current.isRunning()) {
       audioEngineRef.current.stop();
+      ttsPlayer.stop();
+      setSpeakingMsgId(null);
+      autoSpeakReqIdRef.current = null;
+      pendingAutoQuestionRef.current = null;
       if (autoAnswerTimerRef.current !== null) {
         window.clearTimeout(autoAnswerTimerRef.current);
         autoAnswerTimerRef.current = null;
@@ -328,8 +422,106 @@ export function HudApp(): React.JSX.Element {
     setIsListening(true);
     setExpanded(true);
     setShowTranscript(true);
+    // Rely on verified text-based barge-in (immune to WASAPI loopback latency skew
+    // and safe even if the chosen outputDeviceId happens to be the Windows default device).
+    audioEngineRef.current.setTtsEnergyProbe(null);
+    const scheduleAutoAnswerCheck = (delayMs: number): void => {
+      if (!settingsRef.current.stt.autoAnswerQuestions) return;
+      if (autoAnswerTimerRef.current !== null) {
+        window.clearTimeout(autoAnswerTimerRef.current);
+      }
+      autoAnswerTimerRef.current = window.setTimeout(() => {
+        autoAnswerTimerRef.current = null;
+        if (!settingsRef.current.stt.autoAnswerQuestions) return;
+
+        const latestThem = [...transcriptRef.current]
+          .reverse()
+          .find((t) => t.speaker === 'them');
+        if (!latestThem) return;
+
+        // Only inspect NEW text added since our last auto-answer on this bubble
+        // so multi-question turns inside one bubble are never answered twice.
+        const sameBubble = lastAnsweredBubbleRef.current.id === latestThem.id;
+        const freshText = sameBubble
+          ? latestThem.text.slice(lastAnsweredBubbleRef.current.len).trim()
+          : latestThem.text;
+        if (freshText.length < 12) return;
+
+        const question = detectDirectQuestion(freshText, answeredQuestionsRef.current);
+        if (!question) return;
+        const normalizedQ = question.toLowerCase();
+        if (answeredQuestionsRef.current.has(normalizedQ)) return;
+
+        // If currently streaming or speaking TTS, queue the latest question so it fires right after
+        if (streamingReqIdRef.current || ttsPlayer.isSpeaking()) {
+          pendingAutoQuestionRef.current = question;
+          return;
+        }
+
+        const now = Date.now();
+        const remainingCooldown = 5000 - (now - lastAutoAnswerAtRef.current);
+        if (remainingCooldown > 0) {
+          pendingAutoQuestionRef.current = question;
+          autoAnswerTimerRef.current = window.setTimeout(() => {
+            autoAnswerTimerRef.current = null;
+            flushPendingAutoQuestionRef.current();
+          }, remainingCooldown + 100);
+          return;
+        }
+
+        lastAnsweredBubbleRef.current = { id: latestThem.id, len: latestThem.text.length };
+        dispatchAutoAnswerRef.current(question);
+      }, delayMs);
+    };
+
     await audioEngineRef.current.start(settingsRef.current.stt, {
+      onBargeIn: () => {
+        if (!ttsPlayer.isSpeaking() || settingsRef.current.tts.bargeIn === false) return;
+        ttsPlayer.stop();
+        setSpeakingMsgId(null);
+        streamTtsIdRef.current = null;
+        streamTtsBufferRef.current = '';
+      },
+      onTurnEnd: (speaker) => {
+        if (speaker !== 'them' || !settingsRef.current.stt.autoAnswerQuestions) return;
+        // Deepgram emitted speech_final / UtteranceEnd (or Whisper VAD finished a turn):
+        // fire quickly after a tiny buffer so the final transcript line is in state.
+        scheduleAutoAnswerCheck(settingsRef.current.stt.provider === 'deepgram' ? 280 : 350);
+      },
       onTranscript: (seg) => {
+        // Barge-In & TTS Self-Echo Guard: ALWAYS filter against StealthIt's own spoken text
+        // during the 3.5s echo window (even if a named outputDeviceId happens to be the
+        // Windows default playback device).
+        if (seg.speaker === 'them' && ttsPlayer.isInEchoWindow()) {
+          if (!seg.isFinal && ttsPlayer.isSpeaking()) {
+            return;
+          }
+          const verdict = classifyDuringTts(seg.text, ttsPlayer.getRecentSpokenText());
+          if (verdict === 'echo') {
+            if (!seg.isFinal) {
+              setInterimSegments((prev) => {
+                if (!prev.them) return prev;
+                const copy = { ...prev };
+                delete copy.them;
+                return copy;
+              });
+            }
+            return;
+          }
+          if (verdict === 'backchannel' && ttsPlayer.isSpeaking()) {
+            return;
+          }
+          if (
+            verdict === 'barge-in' &&
+            ttsPlayer.isSpeaking() &&
+            settingsRef.current.tts.bargeIn !== false
+          ) {
+            ttsPlayer.stop();
+            setSpeakingMsgId(null);
+            streamTtsIdRef.current = null;
+            streamTtsBufferRef.current = '';
+          }
+        }
         if (seg.isFinal) {
           setInterimSegments((prev) => {
             const copy = { ...prev };
@@ -369,13 +561,13 @@ export function HudApp(): React.JSX.Element {
             let working = [...prev];
 
             // Bidirectional echo dedup:
-            // 1) If YOU arrives and overlaps a recent THEM segment, drop it.
+            // 1) If YOU arrives and overlaps the tail of a recent THEM bubble (even a long
+            //    merged bubble whose start timestamp is >15s ago), drop it.
             if (seg.speaker === 'you') {
-              const echoOfThem = working.slice(-6).some(
+              const echoOfThem = working.slice(-4).some(
                 (old) =>
                   old.speaker === 'them' &&
-                  seg.timestamp - old.timestamp < 15000 &&
-                  overlaps(old.text, seg.text)
+                  overlaps(old.text.slice(-320), seg.text)
               );
               if (echoOfThem) return prev;
             } else {
@@ -384,25 +576,21 @@ export function HudApp(): React.JSX.Element {
                 (old) =>
                   !(
                     old.speaker === 'you' &&
-                    seg.timestamp - old.timestamp < 15000 &&
+                    seg.timestamp - old.timestamp < 20000 &&
                     overlaps(old.text, seg.text)
                   )
               );
             }
 
-            // Merge consecutive segments from the same speaker within 30s into one coherent
-            // paragraph — unless an AI/user chat message happened in between.
+            // Keep ALL consecutive transcription between prompts inside one single clean bubble
+            // (new bubble only starts after a prompt / AI message arrives).
             const last = working[working.length - 1];
             const lastMsgTs = messagesRef.current[messagesRef.current.length - 1]?.timestamp ?? 0;
             const interruptedByChat = last ? lastMsgTs > last.timestamp : false;
-            if (
-              last &&
-              last.speaker === seg.speaker &&
-              !interruptedByChat &&
-              seg.timestamp - last.timestamp < 30000
-            ) {
+            if (last && !interruptedByChat) {
               working[working.length - 1] = {
                 ...last,
+                speaker: seg.speaker === 'them' ? 'them' : last.speaker,
                 text: stitchTranscriptText(last.text, seg.text),
               };
             } else {
@@ -414,38 +602,27 @@ export function HudApp(): React.JSX.Element {
             return next;
           });
 
-          // Hands-free Auto-Answer: debounce 1.6s after a finalized `them` turn so
-          // multi-chunk questions finish cleanly, then auto-answer if a direct question is detected.
+          // Fallback safety timer if `onTurnEnd` is delayed by steady background noise;
+          // cancelled immediately whenever new interim words arrive or `onTurnEnd` fires.
           if (seg.speaker === 'them' && settingsRef.current.stt.autoAnswerQuestions) {
-            if (autoAnswerTimerRef.current !== null) {
-              window.clearTimeout(autoAnswerTimerRef.current);
-            }
-            autoAnswerTimerRef.current = window.setTimeout(() => {
-              autoAnswerTimerRef.current = null;
-              if (!settingsRef.current.stt.autoAnswerQuestions) return;
-              if (streamingReqIdRef.current) return;
-              const now = Date.now();
-              if (now - lastAutoAnswerAtRef.current < 12000) return;
-
-              const latestThem = [...transcriptRef.current]
-                .reverse()
-                .find((t) => t.speaker === 'them');
-              if (!latestThem) return;
-
-              const question = detectDirectQuestion(latestThem.text);
-              if (!question) return;
-              const normalizedQ = question.toLowerCase();
-              if (lastAutoAnsweredRef.current === normalizedQ) return;
-
-              lastAutoAnswerAtRef.current = now;
-              lastAutoAnsweredRef.current = normalizedQ;
-              void sendPromptRef.current({
-                prompt: `The other speaker just asked: "${question}"\n\nBased on the recent conversation transcript and my background context, give me the sharpest, most natural response I can say right now. Lead with a direct 1-2 sentence spoken answer, followed by 2-3 brief supporting bullets if helpful.`,
-                quickActionLabel: 'Auto-answer',
-              });
-            }, 1600);
+            scheduleAutoAnswerCheck(settingsRef.current.stt.provider === 'deepgram' ? 2400 : 450);
           }
         } else {
+          // Drop mic interim echoes that duplicate live system audio
+          if (seg.speaker === 'you') {
+            const latestThemTail =
+              (transcriptRef.current[transcriptRef.current.length - 1]?.text ?? '').slice(-240);
+            const normA = seg.text.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').trim();
+            const normB = latestThemTail.toLowerCase().replace(/[^a-z0-9 ]/g, ' ');
+            if (normA.length >= 4 && normB.includes(normA)) {
+              return;
+            }
+          }
+          // Speaker is actively continuing to talk — cancel any pending Auto-Answer trigger!
+          if (seg.speaker === 'them' && autoAnswerTimerRef.current !== null) {
+            window.clearTimeout(autoAnswerTimerRef.current);
+            autoAnswerTimerRef.current = null;
+          }
           setInterimSegments((prev) => ({ ...prev, [seg.speaker]: seg }));
         }
       },
@@ -505,6 +682,8 @@ export function HudApp(): React.JSX.Element {
       historyOverride?: ChatMessage[];
     }) => {
       const cleanPrompt = opts.prompt.trim();
+      const shouldAutoSpeak = autoSpeakNextReqRef.current;
+      autoSpeakNextReqRef.current = false;
       if (!cleanPrompt) return;
 
       // Abort any in-flight stream cleanly
@@ -516,6 +695,8 @@ export function HudApp(): React.JSX.Element {
       setShowHistory(false);
       setErrorBanner(null);
       setEditingMsgId(null);
+      // Always re-anchor to the bottom whenever a new prompt or auto-answer is triggered
+      isNearBottomRef.current = true;
 
       const currentSettings = settingsRef.current;
       const filesToSend = attachedFiles;
@@ -618,8 +799,14 @@ export function HudApp(): React.JSX.Element {
           transcript: transcriptRef.current,
           history: historyForModel,
         });
+        if (shouldAutoSpeak) {
+          autoSpeakReqIdRef.current = requestId;
+        }
         setStreamingRequestId(requestId);
       } catch (err) {
+        if (shouldAutoSpeak) {
+          autoSpeakReqIdRef.current = null;
+        }
         const message = err instanceof Error ? err.message : 'Failed to start AI request.';
         setErrorBanner(message);
         setStreamingMessageId(null);
@@ -677,7 +864,76 @@ export function HudApp(): React.JSX.Element {
   const persistCurrentSessionRef = useRef(persistCurrentSession);
   persistCurrentSessionRef.current = persistCurrentSession;
 
+  const dispatchAutoAnswer = useCallback((question: string) => {
+    const normalizedQ = question.toLowerCase();
+    if (answeredQuestionsRef.current.has(normalizedQ)) return;
+    lastAutoAnswerAtRef.current = Date.now();
+    answeredQuestionsRef.current.add(normalizedQ);
+    pendingAutoQuestionRef.current = null;
+    const voiceActive = Boolean(settingsRef.current.tts?.enabled);
+    if (voiceActive) {
+      autoSpeakNextReqRef.current = true;
+    }
+    void sendPromptRef.current({
+      prompt: voiceActive
+        ? `The other speaker just asked: "${question}"\n\nBased on the recent conversation transcript and my background context, give me a crisp, natural spoken response (plain conversational prose — no bullet lists, markdown headings, or code blocks). If this is a pure greeting or small talk, reply in 1 warm sentence with zero resume details. For behavioral or experience questions, give 3-4 natural sentences (~55-75 words) that explicitly state the situation and goal/stakes upfront, the concrete action I took, a specific outcome (never reuse the same metric from an earlier answer in this conversation), and a brief takeaway.`
+        : `The other speaker just asked: "${question}"\n\nBased on the recent conversation transcript and my background context, give me the sharpest, most natural response I can say right now. Lead with a direct 1-2 sentence spoken answer, followed by 2-3 brief supporting bullets if helpful.`,
+      quickActionLabel: voiceActive ? 'Autonomous reply' : 'Auto-answer',
+    });
+  }, []);
+
+  const dispatchAutoAnswerRef = useRef(dispatchAutoAnswer);
+  dispatchAutoAnswerRef.current = dispatchAutoAnswer;
+
+  const flushPendingAutoQuestion = useCallback(() => {
+    const queued = pendingAutoQuestionRef.current;
+    if (!queued || !settingsRef.current.stt.autoAnswerQuestions) return;
+    if (streamingReqIdRef.current || ttsPlayer.isSpeaking()) return;
+    const remainingCooldown = 5000 - (Date.now() - lastAutoAnswerAtRef.current);
+    if (remainingCooldown > 0) {
+      if (autoAnswerTimerRef.current !== null) {
+        window.clearTimeout(autoAnswerTimerRef.current);
+      }
+      autoAnswerTimerRef.current = window.setTimeout(() => {
+        autoAnswerTimerRef.current = null;
+        flushPendingAutoQuestionRef.current();
+      }, remainingCooldown + 100);
+      return;
+    }
+    dispatchAutoAnswerRef.current(queued);
+  }, []);
+
+  const flushPendingAutoQuestionRef = useRef(flushPendingAutoQuestion);
+  flushPendingAutoQuestionRef.current = flushPendingAutoQuestion;
+
+  const handleSpeakMessage = useCallback((msgId: string, text: string) => {
+    if (speakingMsgIdRef.current === msgId) {
+      ttsPlayer.stop();
+      setSpeakingMsgId(null);
+      return;
+    }
+    setErrorBanner(null);
+    void ttsPlayer.speak(text, settingsRef.current.tts, {
+      onStart: () => setSpeakingMsgId(msgId),
+      onEnd: () => {
+        setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+        // If a new question was queued while TTS was reading, answer it right after a brief breath
+        if (pendingAutoQuestionRef.current) {
+          window.setTimeout(() => flushPendingAutoQuestionRef.current(), 150);
+        }
+      },
+      onError: (errMsg) => setErrorBanner(errMsg),
+    });
+  }, []);
+
+  const handleSpeakMessageRef = useRef(handleSpeakMessage);
+  handleSpeakMessageRef.current = handleSpeakMessage;
+
   const handleStopStreaming = useCallback(() => {
+    ttsPlayer.stop();
+    setSpeakingMsgId(null);
+    autoSpeakReqIdRef.current = null;
+    pendingAutoQuestionRef.current = null;
     if (streamingReqIdRef.current) {
       void bridge.abortAI(streamingReqIdRef.current);
       setStreamingRequestId(null);
@@ -692,6 +948,12 @@ export function HudApp(): React.JSX.Element {
     if (audioEngineRef.current?.isRunning()) {
       audioEngineRef.current.stop();
     }
+    ttsPlayer.stop();
+    setSpeakingMsgId(null);
+    autoSpeakReqIdRef.current = null;
+    pendingAutoQuestionRef.current = null;
+    answeredQuestionsRef.current.clear();
+    lastAnsweredBubbleRef.current = { id: '', len: 0 };
     setIsListening(false);
     setAudioLevel(0);
     setAudioStatus('');
@@ -736,6 +998,11 @@ export function HudApp(): React.JSX.Element {
       if (audioEngineRef.current?.isRunning()) {
         audioEngineRef.current.stop();
       }
+      ttsPlayer.stop();
+      setSpeakingMsgId(null);
+      autoSpeakReqIdRef.current = null;
+      pendingAutoQuestionRef.current = null;
+      answeredQuestionsRef.current.clear();
       setIsListening(false);
       setAudioLevel(0);
       setAudioStatus('');
@@ -779,12 +1046,16 @@ export function HudApp(): React.JSX.Element {
   const handleNewSessionRef = useRef(handleNewSession);
   handleNewSessionRef.current = handleNewSession;
 
-  // Stop audio & timers only when the HUD window actually unmounts (never on keystrokes/re-renders)
+  // Register loopback mute hook for TTS & stop audio/timers on HUD unmount
   useEffect(() => {
+    ttsPlayer.registerMuteHook((muted) => {
+      audioEngineRef.current?.setTtsMuted(muted);
+    });
     return () => {
       if (autoAnswerTimerRef.current !== null) {
         window.clearTimeout(autoAnswerTimerRef.current);
       }
+      ttsPlayer.stop();
       audioEngineRef.current?.stop();
     };
   }, []);
@@ -811,12 +1082,52 @@ export function HudApp(): React.JSX.Element {
       setMessages((prev) =>
         prev.map((m) => (m.id === targetId ? { ...m, content: m.content + delta } : m))
       );
+
+      // Live Stream-to-TTS: begin synthesizing Sentence 1 while the LLM is still streaming
+      if (autoSpeakReqIdRef.current === requestId && settingsRef.current.tts?.enabled) {
+        streamTtsBufferRef.current += delta;
+        // Dispatch every complete sentence (merging very short lead-ins like "Sure." with the next)
+        while (true) {
+          const buf = streamTtsBufferRef.current;
+          const boundaryRe = /[.!?](?=\s)/g;
+          let cut = -1;
+          let m: RegExpExecArray | null;
+          while ((m = boundaryRe.exec(buf)) !== null) {
+            if (m.index + 1 >= 28) {
+              cut = m.index + 1;
+              break;
+            }
+          }
+          if (cut < 0) break;
+          const sentence = buf.slice(0, cut).trim();
+          streamTtsBufferRef.current = buf.slice(cut).replace(/^\s+/, '');
+          if (!sentence) continue;
+          if (streamTtsIdRef.current === null) {
+            streamTtsIdRef.current = ttsPlayer.startStream(settingsRef.current.tts, {
+              onStart: () => setSpeakingMsgId(targetId),
+              onEnd: () => {
+                setSpeakingMsgId((cur) => (cur === targetId ? null : cur));
+                if (pendingAutoQuestionRef.current) {
+                  window.setTimeout(() => flushPendingAutoQuestionRef.current(), 150);
+                }
+              },
+              onError: (errMsg) => setErrorBanner(errMsg),
+            });
+          }
+          ttsPlayer.pushStreamSentence(streamTtsIdRef.current, sentence);
+        }
+      }
     });
 
     const unsubDone = bridge.onAIDone(({ requestId, fullText }) => {
       if (streamingReqIdRef.current && requestId !== streamingReqIdRef.current) return;
       const targetId = streamingMsgIdRef.current;
       const elapsed = streamStartedAtRef.current ? Date.now() - streamStartedAtRef.current : undefined;
+      const shouldAutoSpeak =
+        autoSpeakReqIdRef.current === requestId && Boolean(settingsRef.current.tts?.enabled);
+      if (autoSpeakReqIdRef.current === requestId) {
+        autoSpeakReqIdRef.current = null;
+      }
       setStreamingRequestId(null);
       setStreamingMessageId(null);
 
@@ -838,11 +1149,40 @@ export function HudApp(): React.JSX.Element {
         persistCurrentSessionRef.current(next, transcriptRef.current);
         return next;
       });
+
+      if (shouldAutoSpeak && targetId) {
+        if (streamTtsIdRef.current !== null) {
+          const tail = streamTtsBufferRef.current.trim();
+          if (tail) {
+            ttsPlayer.pushStreamSentence(streamTtsIdRef.current, tail);
+          }
+          ttsPlayer.endStream(streamTtsIdRef.current);
+          streamTtsIdRef.current = null;
+          streamTtsBufferRef.current = '';
+        } else if (fullText.trim()) {
+          streamTtsBufferRef.current = '';
+          handleSpeakMessageRef.current(targetId, fullText);
+        }
+      } else {
+        streamTtsIdRef.current = null;
+        streamTtsBufferRef.current = '';
+        if (pendingAutoQuestionRef.current) {
+          window.setTimeout(() => flushPendingAutoQuestionRef.current(), 150);
+        }
+      }
     });
 
     const unsubError = bridge.onAIError(({ requestId, error }) => {
       if (streamingReqIdRef.current && requestId !== streamingReqIdRef.current) return;
       const targetId = streamingMsgIdRef.current;
+      if (autoSpeakReqIdRef.current === requestId) {
+        autoSpeakReqIdRef.current = null;
+      }
+      if (streamTtsIdRef.current !== null) {
+        ttsPlayer.endStream(streamTtsIdRef.current);
+        streamTtsIdRef.current = null;
+      }
+      streamTtsBufferRef.current = '';
       setStreamingRequestId(null);
       setStreamingMessageId(null);
       setErrorBanner(error);
@@ -1223,7 +1563,7 @@ export function HudApp(): React.JSX.Element {
 
             <button
               type="button"
-              onClick={() => void bridge.openDashboard('sessions')}
+              onClick={() => void bridge.openDashboard()}
               className="no-drag inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] text-[var(--ink-3)] transition hover:bg-[var(--hover)] hover:text-[var(--ink)]"
               title="Open Stealth Dashboard (Ctrl+Shift+D)"
             >
@@ -1591,6 +1931,48 @@ export function HudApp(): React.JSX.Element {
                         {settings.stt.autoAnswerQuestions ? 'Auto-Answer On' : 'Auto-Answer Off'}
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !settings.tts.enabled;
+                        if (!next) {
+                          ttsPlayer.stop();
+                          setSpeakingMsgId(null);
+                        }
+                        void bridge
+                          .updateSettings({
+                            tts: { ...settings.tts, enabled: next },
+                            ...(next
+                              ? { stt: { ...settings.stt, autoAnswerQuestions: true } }
+                              : {}),
+                          })
+                          .then(setSettings);
+                      }}
+                      title="Autonomous Voice Mode: automatically read AI answers out loud via your selected TTS voice"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium transition"
+                      style={
+                        settings.tts.enabled
+                          ? { background: 'var(--accent-tint)', color: 'var(--accent-ink)' }
+                          : { background: 'var(--field)', color: 'var(--ink-3)' }
+                      }
+                    >
+                      <Volume2 className="h-2.5 w-2.5" />
+                      <span>{settings.tts.enabled ? 'Voice On' : 'Voice Off'}</span>
+                    </button>
+                    {speakingMsgId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ttsPlayer.stop();
+                          setSpeakingMsgId(null);
+                        }}
+                        title="Stop speaking"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-[5px] bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-400 transition hover:bg-rose-500/25"
+                      >
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                        <span>Stop</span>
+                      </button>
+                    )}
                     <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--ink-3)]">
                       <kbd className="rounded bg-[var(--field)] px-1.5 py-px font-mono text-[9.5px] text-[var(--ink-2)]">
                         Ctrl+⇧+↵
@@ -1615,13 +1997,25 @@ export function HudApp(): React.JSX.Element {
               {!showHistory && (
               <div
                 ref={messagesScrollRef}
-                className="stealth-scroll min-h-[92px] overflow-y-auto px-3.5 py-3 space-y-2.5"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                  if (distFromBottom < 60) {
+                    isNearBottomRef.current = true;
+                  } else if (el.scrollTop < lastScrollTopRef.current - 4) {
+                    // Only disengage auto-scroll when the user actively scrolls upward
+                    isNearBottomRef.current = false;
+                  }
+                  lastScrollTopRef.current = el.scrollTop;
+                }}
+                className="stealth-scroll min-h-[92px] overflow-y-auto px-3.5 py-3"
                 style={
                   customChatHeight !== null
                     ? { height: `${maxFeedHeight}px` }
                     : { maxHeight: `${maxFeedHeight}px` }
                 }
               >
+                <div ref={feedContentRef} className="space-y-2.5">
                 {unifiedFeed.length === 0 && activeInterimList.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-4 text-center">
                     {showTranscript ? (
@@ -1649,31 +2043,22 @@ export function HudApp(): React.JSX.Element {
                   </div>
                 ) : (
                   <>
-                    {unifiedFeed.map((item) => {
+                    {unifiedFeed.map((item, feedIdx) => {
                       if (item.kind === 'transcript') {
                         const seg = item.seg;
                         const isMe = seg.speaker === 'you';
-                        if (isMe) {
-                          return (
-                            <div
-                              key={item.id}
-                              className="flex justify-end pl-10 text-[12.5px] leading-relaxed"
-                            >
-                              <div className="inline-flex max-w-full rounded-[10px] border border-[var(--line-soft)] bg-[var(--field)] px-3 py-2">
-                                <span className="text-[var(--ink)] break-words">{seg.text}</span>
-                              </div>
-                            </div>
-                          );
-                        }
+                        const isLastItem = feedIdx === unifiedFeed.length - 1;
+                        const inlineInterim = isLastItem
+                          ? interimSegments.them ?? interimSegments.you
+                          : undefined;
                         return (
-                          <div
+                          <SmoothTranscriptBubble
                             key={item.id}
-                            className="flex items-start pr-10 text-[12.5px] leading-relaxed"
-                          >
-                            <div className="inline-flex max-w-full rounded-[10px] border border-[var(--line-soft)] bg-[var(--inset)] px-3 py-2">
-                              <span className="text-[var(--ink)] break-words">{seg.text}</span>
-                            </div>
-                          </div>
+                            verified={seg.text}
+                            interim={inlineInterim?.text}
+                            isMe={isMe}
+                            live={isLastItem && isListening}
+                          />
                         );
                       }
 
@@ -1682,7 +2067,7 @@ export function HudApp(): React.JSX.Element {
                     if (msg.role === 'user') {
                       const isEditingThis = editingMsgId === msg.id;
                       return (
-                        <div key={msg.id} className="group flex flex-col items-end gap-1">
+                        <div key={msg.id} className="animate-fade-up group flex flex-col items-end gap-1">
                           {isEditingThis ? (
                             <div className="w-full max-w-[92%] space-y-1.5 rounded-[10px] border border-[var(--accent)] bg-[var(--surface)] p-2">
                               <textarea
@@ -1816,6 +2201,30 @@ export function HudApp(): React.JSX.Element {
 
                             <button
                               type="button"
+                              onClick={() => handleSpeakMessage(msg.id, msg.content)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2 py-0.5 text-[10.5px] font-medium transition"
+                              style={
+                                speakingMsgId === msg.id
+                                  ? { background: 'var(--accent-tint)', color: 'var(--accent-ink)' }
+                                  : { background: 'var(--field)', color: 'var(--ink-2)' }
+                              }
+                              title={speakingMsgId === msg.id ? 'Stop speaking' : 'Read answer aloud'}
+                            >
+                              {speakingMsgId === msg.id ? (
+                                <>
+                                  <Square className="h-2.5 w-2.5 fill-current" />
+                                  <span>Stop</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Volume2 className="h-3 w-3" />
+                                  <span>Speak</span>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
                               disabled={Boolean(streamingRequestId)}
                               onClick={() =>
                                 void sendPrompt({
@@ -1854,35 +2263,25 @@ export function HudApp(): React.JSX.Element {
                       </div>
                     );
                     })}
-                    {activeInterimList.map((seg) => {
-                      const isMe = seg.speaker === 'you';
-                      return isMe ? (
-                        <div
-                          key={`interim-${seg.id}`}
-                          className="flex justify-end pl-10 text-[12.5px] leading-relaxed"
-                        >
-                          <div className="inline-flex max-w-full rounded-[10px] border border-[var(--line-soft)] bg-[var(--field)] px-3 py-2">
-                            <span className="italic text-[var(--ink-3)] break-words">
-                              {seg.text}
-                            </span>
-                          </div>
-                        </div>
-                      ) : (
-                        <div
-                          key={`interim-${seg.id}`}
-                          className="flex items-start pr-10 text-[12.5px] leading-relaxed"
-                        >
-                          <div className="inline-flex max-w-full rounded-[10px] border border-[var(--line-soft)] bg-[var(--inset)] px-3 py-2">
-                            <span className="italic text-[var(--ink-3)] break-words">
-                              {seg.text}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
+                    {activeInterimList
+                      .filter(() => {
+                        const lastItem = unifiedFeed[unifiedFeed.length - 1];
+                        return lastItem?.kind !== 'transcript';
+                      })
+                      .slice(0, 1)
+                      .map((seg) => (
+                        <SmoothTranscriptBubble
+                          key={`interim-${seg.speaker}`}
+                          verified=""
+                          interim={seg.text}
+                          isMe={seg.speaker === 'you'}
+                          live={isListening}
+                        />
+                      ))}
                   </>
                 )}
                 <div ref={messagesEndRef} />
+                </div>
               </div>
               )}
 

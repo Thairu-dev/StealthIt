@@ -17,6 +17,8 @@ import {
 } from '../src/shared/wavEncoder';
 import { extractReliableWhisperText, filterWhisperHallucination } from '../src/main/stt';
 import { detectDirectQuestion } from '../src/shared/questionDetector';
+import { classifyDuringTts } from '../src/shared/ttsEchoFilter';
+import { prepareTextForSpeech } from '../src/shared/ttsText';
 import { compareSemver } from '../src/shared/version';
 
 describe('Context assembly & transcript windowing', () => {
@@ -240,8 +242,62 @@ describe('Audio DSP & WAV encoder', () => {
     expect(detectDirectQuestion('Okay, tell me about yourself and your background.')).toBe(
       'tell me about yourself and your background.'
     );
+    // Multi-sentence chunk with trailing filler after the question
+    expect(
+      detectDirectQuestion(
+        'How would you design a rate limiter for an API? Take your time, feel free to think about it. We are not in a rush.'
+      )
+    ).toBe('How would you design a rate limiter for an API?');
+    // Comma lead-in without question mark
+    expect(
+      detectDirectQuestion('That makes sense, so explain the difference between REST and GraphQL.')
+    ).toBe('explain the difference between REST and GraphQL.');
+    // Short real question
+    expect(detectDirectQuestion('Why this role?')).toBe('Why this role?');
+    // Already-answered dedup
+    expect(
+      detectDirectQuestion(
+        'Why this role? Take your time.',
+        new Set(['why this role?'])
+      )
+    ).toBeNull();
     expect(detectDirectQuestion('Can you hear me?')).toBeNull();
     expect(detectDirectQuestion('Right?')).toBeNull();
     expect(detectDirectQuestion('We will be in touch about the position shortly.')).toBeNull();
+  });
+
+  it('sanitizes Markdown, code blocks, links, and LaTeX for natural TTS speech', () => {
+    const raw =
+      '**Answer:** Check [docs](https://example.com) and use $12x \\ge 7500$.\n```ts\nconst a = 1;\n```\n*(Stopped early by gemini: RECITATION — click Retry)*';
+    const spoken = prepareTextForSpeech(raw);
+    expect(spoken).not.toContain('**');
+    expect(spoken).not.toContain('https://example.com');
+    expect(spoken).not.toContain('```');
+    expect(spoken).not.toContain('RECITATION');
+    expect(spoken).toContain('greater than or equal to');
+    expect(spoken).toContain('See the code snippet on screen.');
+  });
+
+  it('classifies TTS self-echo, backchannels, and real barge-in interruptions accurately', () => {
+    const spoken =
+      'I led the migration to microservices using TypeScript and Kubernetes, cutting latency by forty percent.';
+    // Self-echo snippets from loopback
+    expect(classifyDuringTts('led the migration to microservices', spoken)).toBe('echo');
+    expect(classifyDuringTts('using TypeScript and Kubernetes cutting latency', spoken)).toBe('echo');
+    // Brief acknowledgments should not cut off TTS
+    expect(classifyDuringTts('uh-huh', spoken)).toBe('backchannel');
+    expect(classifyDuringTts('Okay, yeah.', spoken)).toBe('backchannel');
+    expect(classifyDuringTts('Got it.', spoken)).toBe('backchannel');
+    // Real interruption from the other speaker (even when sharing common stopwords like "you"/"work"/"your")
+    const longAnswer =
+      'I have five years of experience where I work closely with teams to build scalable software, and you can rely on my strong ownership and communication in your organization.';
+    expect(classifyDuringTts('Wait, what about your database scaling experience?', spoken)).toBe(
+      'barge-in'
+    );
+    expect(classifyDuringTts('Can we jump to system design?', spoken)).toBe('barge-in');
+    expect(classifyDuringTts('Great. Why do you want to work here?', longAnswer)).toBe('barge-in');
+    expect(classifyDuringTts('Okay, what would you say are your strengths?', longAnswer)).toBe(
+      'barge-in'
+    );
   });
 });

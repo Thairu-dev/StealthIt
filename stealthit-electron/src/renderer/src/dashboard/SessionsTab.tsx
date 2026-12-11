@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   AudioLines,
   Camera,
   Check,
@@ -483,7 +484,9 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
   const [selectedId, setSelectedId] = useState<string | null>(sessions[0]?.id ?? null);
   const [view, setView] = useState<DetailView>('conversation');
   const [copied, setCopied] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<
+    { kind: 'single'; session: SessionRecord } | { kind: 'all' } | null
+  >(null);
 
   const sorted = useMemo(() => [...sessions].sort((a, b) => b.updatedAt - a.updatedAt), [sessions]);
   const terms = useMemo(() => tokenizeQuery(query), [query]);
@@ -536,10 +539,13 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
   }, [active?.id, activeResult?.source]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!confirmClear) return;
-    const t = window.setTimeout(() => setConfirmClear(false), 3000);
-    return () => window.clearTimeout(t);
-  }, [confirmClear]);
+    if (!pendingDelete) return;
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setPendingDelete(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDelete]);
 
   const handleCopyMarkdown = (): void => {
     if (!active) return;
@@ -646,7 +652,7 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onDelete(s.id);
+                              setPendingDelete({ kind: 'single', session: s });
                             }}
                             className="hidden h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-3)] transition group-hover:inline-flex hover:bg-[var(--red-tint)] hover:text-[var(--red)]"
                             title="Delete session"
@@ -697,22 +703,11 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
           <div className="border-t border-[var(--line)] p-2">
             <button
               type="button"
-              onClick={() => {
-                if (confirmClear) {
-                  setConfirmClear(false);
-                  onClearAll();
-                } else {
-                  setConfirmClear(true);
-                }
-              }}
-              className={`inline-flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[8px] text-[12px] font-medium transition ${
-                confirmClear
-                  ? 'bg-[var(--red-tint)] text-[var(--red)]'
-                  : 'text-[var(--ink-3)] hover:bg-[var(--hover)] hover:text-[var(--red)]'
-              }`}
+              onClick={() => setPendingDelete({ kind: 'all' })}
+              className="inline-flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[8px] text-[12px] font-medium text-[var(--ink-3)] transition hover:bg-[var(--hover)] hover:text-[var(--red)]"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              {confirmClear ? 'Click again to delete all' : 'Clear all history'}
+              Clear all history
             </button>
           </div>
         )}
@@ -750,7 +745,11 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
                 <IconButton title="Export Markdown file" onClick={handleDownloadMarkdown}>
                   <Download className="h-3.5 w-3.5" />
                 </IconButton>
-                <IconButton title="Delete session" danger onClick={() => onDelete(active.id)}>
+                <IconButton
+                  title="Delete session"
+                  danger
+                  onClick={() => setPendingDelete({ kind: 'single', session: active })}
+                >
                   <Trash2 className="h-3.5 w-3.5" />
                 </IconButton>
               </div>
@@ -806,6 +805,80 @@ export function SessionsTab({ sessions, onDelete, onClearAll }: SessionsTabProps
           </>
         )}
       </section>
+
+      {/* Permanent Delete Confirmation Modal */}
+      {pendingDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          onClick={() => setPendingDelete(null)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="animate-fade-up w-full max-w-[380px] rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-5 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+                style={{ background: 'var(--red-tint)', color: 'var(--red)' }}
+              >
+                <AlertTriangle className="h-4.5 w-4.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-[14px] font-semibold text-[var(--ink)]">
+                  {pendingDelete.kind === 'all'
+                    ? `Delete all ${sessions.length} chats?`
+                    : 'Delete this chat?'}
+                </h3>
+                <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-2)]">
+                  {pendingDelete.kind === 'all' ? (
+                    <>
+                      All <strong>{sessions.length} saved chats</strong> and their transcripts will
+                      be permanently deleted from this device.{' '}
+                      <strong className="text-[var(--ink)]">This action cannot be undone.</strong>
+                    </>
+                  ) : (
+                    <>
+                      <strong className="break-words text-[var(--ink)]">
+                        &ldquo;{pendingDelete.session.title}&rdquo;
+                      </strong>{' '}
+                      and its transcript will be permanently deleted from this device.{' '}
+                      <strong className="text-[var(--ink)]">This action cannot be undone.</strong>
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                className="cursor-pointer rounded-[8px] border border-[var(--line)] bg-[var(--field)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink)] transition hover:bg-[var(--hover)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingDelete;
+                  setPendingDelete(null);
+                  if (target.kind === 'all') {
+                    onClearAll();
+                  } else {
+                    onDelete(target.session.id);
+                  }
+                }}
+                className="cursor-pointer rounded-[8px] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90"
+                style={{ background: 'var(--red)' }}
+              >
+                {pendingDelete.kind === 'all' ? 'Delete all permanently' : 'Delete permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

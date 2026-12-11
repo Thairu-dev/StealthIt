@@ -132,6 +132,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
     vadThreshold: 0.026,
     autoAnswerQuestions: false,
   },
+  tts: {
+    enabled: false,
+    provider: 'openai-tts',
+    voice: 'nova',
+    model: 'gpt-4o-mini-tts',
+    speed: 1.0,
+    volume: 1.35,
+    bargeIn: true,
+    voiceInstructions: 'Speak calmly, clearly, and naturally like a confident professional in conversation.',
+    localUrl: 'http://localhost:8880/v1/audio/speech',
+    outputDeviceId: 'default',
+  },
   stealth: {
     contentProtection: true,
     clickThrough: false,
@@ -150,6 +162,49 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   shareBetaLogs: false,
 };
+
+export const TTS_VOICES = {
+  'openai-tts': [
+    { id: 'nova', label: 'Nova — Warm, natural, articulate (Female)' },
+    { id: 'coral', label: 'Coral — Clear, friendly, conversational (Female)' },
+    { id: 'shimmer', label: 'Shimmer — Soft, crisp, calm (Female)' },
+    { id: 'alloy', label: 'Alloy — Balanced, neutral, steady' },
+    { id: 'ash', label: 'Ash — Confident, direct, grounded (Male)' },
+    { id: 'echo', label: 'Echo — Smooth, resonant, relaxed (Male)' },
+    { id: 'onyx', label: 'Onyx — Deep, authoritative, calm (Male)' },
+    { id: 'sage', label: 'Sage — Thoughtful, composed, measured' },
+    { id: 'verse', label: 'Verse — Expressive, dynamic, engaging' },
+    { id: 'ballad', label: 'Ballad — Warm, storytelling cadence' },
+    { id: 'fable', label: 'Fable — British-leaning, polished' },
+  ],
+  'gemini-tts': [
+    { id: 'Kore', label: 'Kore — Firm, clear, professional' },
+    { id: 'Puck', label: 'Puck — Upbeat, conversational, friendly' },
+    { id: 'Charon', label: 'Charon — Informative, steady, calm' },
+    { id: 'Fenrir', label: 'Fenrir — Energetic, bold, expressive' },
+    { id: 'Aoede', label: 'Aoede — Breezy, natural, warm' },
+    { id: 'Zephyr', label: 'Zephyr — Bright, crisp, approachable' },
+    { id: 'Orus', label: 'Orus — Deep, confident, measured' },
+    { id: 'Leda', label: 'Leda — Youthful, articulate, light' },
+  ],
+  'deepgram-tts': [
+    { id: 'aura-2-thalia-en', label: 'Thalia — Clear, confident, energetic (Female)' },
+    { id: 'aura-2-andromeda-en', label: 'Andromeda — Casual, expressive, friendly (Female)' },
+    { id: 'aura-2-helena-en', label: 'Helena — Caring, natural, positive (Female)' },
+    { id: 'aura-2-luna-en', label: 'Luna — Warm, calm, smooth (Female)' },
+    { id: 'aura-2-apollo-en', label: 'Apollo — Confident, comfortable, casual (Male)' },
+    { id: 'aura-2-arcas-en', label: 'Arcas — Natural, smooth, clear (Male)' },
+    { id: 'aura-2-aries-en', label: 'Aries — Warm, energetic, engaging (Male)' },
+    { id: 'aura-2-orion-en', label: 'Orion — Deep, authoritative, steady (Male)' },
+  ],
+  'local-tts': [
+    { id: 'af_heart', label: 'af_heart — Natural Female (Kokoro)' },
+    { id: 'af_bella', label: 'af_bella — Warm Female (Kokoro)' },
+    { id: 'am_michael', label: 'am_michael — Natural Male (Kokoro)' },
+    { id: 'am_adam', label: 'am_adam — Clear Male (Kokoro)' },
+    { id: 'bf_emma', label: 'bf_emma — British Female (Kokoro)' },
+  ],
+} as const;
 
 export const PROVIDER_META = {
   openai: {

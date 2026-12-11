@@ -9,8 +9,11 @@ import type {
   AppSettings,
   AskAIRequest,
   PersonaPreset,
+  ResourceMetrics,
   SecretKeyName,
   SessionRecord,
+  STTProviderId,
+  SynthesizeSpeechRequest,
   TranscribeChunkRequest,
   UpdateCheckResult,
 } from '@shared/types';
@@ -25,7 +28,8 @@ import {
 import { LocalStore } from './storage';
 import { appFetch, formatNetworkError, isTransientAIError } from './http';
 import { getOsVersionLabel, logger } from './logger';
-import { transcribeAudioChunk } from './stt';
+import { fetchSttModels, transcribeAudioChunk } from './stt';
+import { streamSpeechPcm, supportsPcmStreaming, synthesizeSpeech } from './tts';
 import { WindowManager } from './windows';
 
 // Enforce single instance so StealthIt never spawns duplicate overlays
@@ -552,6 +556,9 @@ function registerIpcHandlers(): void {
     return result;
   });
   ipcMain.handle('ai:ollama-models', async (_e, baseUrl: string) => fetchOllamaModels(baseUrl));
+  ipcMain.handle('stt:fetch-models', async (_e, provider: STTProviderId) =>
+    fetchSttModels(store, provider)
+  );
 
   // STT Chunk Transcription
   ipcMain.handle('stt:transcribe', async (_e, req: TranscribeChunkRequest) => {
@@ -585,6 +592,80 @@ function registerIpcHandlers(): void {
     return result;
   });
 
+  // TTS Speech Synthesis (Autonomous Voice Mode & manual Speak)
+  ipcMain.handle('tts:synthesize', async (_e, req: SynthesizeSpeechRequest) => {
+    const t0 = Date.now();
+    const result = await synthesizeSpeech(store, req);
+    const ms = Date.now() - t0;
+    const provider = req.providerOverride ?? store.getSettings().tts.provider;
+    if (result.error) {
+      logger.error('stt', 'TTS synthesis error', {
+        provider,
+        ms,
+        error: result.error.slice(0, 180),
+      });
+    } else {
+      logger.info('stt', 'TTS synthesized', {
+        provider,
+        ms,
+        chars: req.text.length,
+      });
+    }
+    return result;
+  });
+
+  // Progressive PCM TTS streaming (starts playback at time-to-first-byte)
+  const activeTtsStreams = new Map<string, AbortController>();
+  ipcMain.handle('tts:supports-stream', (_e, provider: string) => supportsPcmStreaming(provider));
+  ipcMain.handle(
+    'tts:stream-start',
+    (event, payload: { streamId: string; req: SynthesizeSpeechRequest }) => {
+      const { streamId, req } = payload;
+      const controller = new AbortController();
+      activeTtsStreams.set(streamId, controller);
+      const sender = event.sender;
+      const provider = req.providerOverride ?? store.getSettings().tts.provider;
+      const t0 = Date.now();
+      let bytes = 0;
+      void streamSpeechPcm(
+        store,
+        req,
+        (chunk) => {
+          bytes += chunk.byteLength;
+          if (!sender.isDestroyed()) {
+            sender.send('tts:stream-chunk', { streamId, chunk });
+          }
+        },
+        controller.signal
+      ).then((result) => {
+        activeTtsStreams.delete(streamId);
+        if (result.error) {
+          logger.error('stt', 'TTS stream error', {
+            provider,
+            ms: Date.now() - t0,
+            error: result.error.slice(0, 180),
+          });
+        } else if (!controller.signal.aborted) {
+          logger.info('stt', 'TTS streamed', {
+            provider,
+            ttfbMs: result.ttfbMs,
+            totalMs: Date.now() - t0,
+            chars: req.text.length,
+            kb: Math.round(bytes / 1024),
+          });
+        }
+        if (!sender.isDestroyed()) {
+          sender.send('tts:stream-end', { streamId, error: result.error });
+        }
+      });
+      return { ok: true };
+    }
+  );
+  ipcMain.handle('tts:stream-cancel', (_e, streamId: string) => {
+    activeTtsStreams.get(streamId)?.abort();
+    activeTtsStreams.delete(streamId);
+  });
+
   // Logs
   const initSettings = store.getSettings();
   logger.setAutoSend(Boolean(initSettings.shareBetaLogs));
@@ -596,6 +677,7 @@ function registerIpcHandlers(): void {
     sttProvider: initSettings.stt.provider,
   });
   ipcMain.handle('logs:get', () => logger.getEntries());
+  ipcMain.handle('system:metrics', () => collectResourceMetrics());
   ipcMain.handle('logs:clear', () => {
     logger.clear();
   });
@@ -610,6 +692,77 @@ function registerIpcHandlers(): void {
   );
 }
 
+const appStartedAt = Date.now();
+let resourceMonitorTimer: ReturnType<typeof setInterval> | null = null;
+let resourceInitTimer: ReturnType<typeof setTimeout> | null = null;
+
+function collectResourceMetrics(): ResourceMetrics {
+  const raw = app.getAppMetrics();
+  const labelFor = (type: string): string => {
+    if (type === 'Browser') return 'Main';
+    if (type === 'Tab') return 'Renderer';
+    if (type === 'Utility') return 'Utility';
+    return type;
+  };
+  const processes = raw
+    .map((m) => ({
+      type: labelFor(m.type),
+      pid: m.pid,
+      cpuPercent: Math.round((m.cpu?.percentCPUUsage ?? 0) * 10) / 10,
+      // Use privateBytes (matches Windows Task Manager) instead of workingSetSize
+      // which double-counts shared Chromium DLLs across every subprocess.
+      ramMb: Math.round((((m.memory?.privateBytes ?? m.memory?.workingSetSize ?? 0)) / 1024) * 10) / 10,
+    }))
+    .sort((a, b) => b.ramMb - a.ramMb);
+
+  const totalRamMb = Math.round(processes.reduce((s, p) => s + p.ramMb, 0) * 10) / 10;
+  const totalCpuPercent = Math.round(processes.reduce((s, p) => s + p.cpuPercent, 0) * 10) / 10;
+  return {
+    totalRamMb,
+    totalCpuPercent,
+    processCount: processes.length,
+    uptimeSec: Math.round((Date.now() - appStartedAt) / 1000),
+    processes,
+  };
+}
+
+function startResourceTelemetry(): void {
+  let minuteTick = 0;
+  const logSnapshot = (warnOnly: boolean): void => {
+    const m = collectResourceMetrics();
+    const highRam = m.totalRamMb >= 500;
+    const highCpu = m.totalCpuPercent >= 35;
+    if (highRam || highCpu) {
+      const top = m.processes[0];
+      logger.warn('system', 'High resource usage', {
+        ramMb: Math.round(m.totalRamMb),
+        cpuPercent: m.totalCpuPercent,
+        procs: m.processCount,
+        topProc: top ? `${top.type}:${Math.round(top.ramMb)}MB/${top.cpuPercent}%` : 'none',
+      });
+    } else if (!warnOnly) {
+      logger.info('system', 'Resource snapshot', {
+        ramMb: Math.round(m.totalRamMb),
+        cpuPercent: m.totalCpuPercent,
+        procs: m.processCount,
+        uptimeMin: Math.round(m.uptimeSec / 60),
+      });
+    }
+  };
+
+  // Baseline snapshot 15s after startup once HUD/Dashboard settle
+  resourceInitTimer = setTimeout(() => {
+    resourceInitTimer = null;
+    logSnapshot(false);
+  }, 15000);
+
+  // Check for spikes every 60s; log a normal snapshot every 5 minutes
+  resourceMonitorTimer = setInterval(() => {
+    minuteTick++;
+    logSnapshot(minuteTick % 5 !== 0);
+  }, 60000);
+}
+
 app.on('second-instance', () => {
   windows?.showHud(true);
 });
@@ -622,9 +775,18 @@ void app.whenReady().then(() => {
   registerIpcHandlers();
   windows.createWindows();
   registerGlobalHotkeys(windows);
+  startResourceTelemetry();
 });
 
 app.on('will-quit', () => {
+  if (resourceInitTimer) {
+    clearTimeout(resourceInitTimer);
+    resourceInitTimer = null;
+  }
+  if (resourceMonitorTimer) {
+    clearInterval(resourceMonitorTimer);
+    resourceMonitorTimer = null;
+  }
   unregisterGlobalHotkeys();
   for (const ctrl of activeStreams.values()) {
     ctrl.abort();

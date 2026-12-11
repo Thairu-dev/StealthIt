@@ -56,6 +56,10 @@ function mergeSettings(raw: Partial<AppSettings> | undefined): AppSettings {
       ...DEFAULT_SETTINGS.stt,
       ...raw.stt,
     },
+    tts: {
+      ...DEFAULT_SETTINGS.tts,
+      ...raw.tts,
+    },
     stealth: {
       ...DEFAULT_SETTINGS.stealth,
       ...raw.stealth,

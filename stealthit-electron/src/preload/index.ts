@@ -12,6 +12,7 @@ import type {
   SessionRecord,
   StealthItBridge,
   StealthStatus,
+  SynthesizeSpeechRequest,
   TranscribeChunkRequest,
   UpdateDownloadProgressEvent,
 } from '@shared/types';
@@ -80,9 +81,20 @@ const bridge: StealthItBridge = {
     ipcRenderer.invoke('ai:fetch-models', provider),
   fetchOllamaModels: (baseUrl: string) => ipcRenderer.invoke('ai:ollama-models', baseUrl),
   transcribeChunk: (req: TranscribeChunkRequest) => ipcRenderer.invoke('stt:transcribe', req),
+  fetchSttModels: (provider) => ipcRenderer.invoke('stt:fetch-models', provider),
+  synthesizeSpeech: (req: SynthesizeSpeechRequest) => ipcRenderer.invoke('tts:synthesize', req),
+  ttsSupportsStream: (provider: string) => ipcRenderer.invoke('tts:supports-stream', provider),
+  startTtsStream: (streamId: string, req: SynthesizeSpeechRequest) =>
+    ipcRenderer.invoke('tts:stream-start', { streamId, req }),
+  cancelTtsStream: (streamId: string) => ipcRenderer.invoke('tts:stream-cancel', streamId),
+  onTtsStreamChunk: (cb: (event: { streamId: string; chunk: Uint8Array }) => void) =>
+    subscribe('tts:stream-chunk', cb),
+  onTtsStreamEnd: (cb: (event: { streamId: string; error?: string }) => void) =>
+    subscribe('tts:stream-end', cb),
 
-  // Logs
+  // Logs & System Metrics
   getLogs: () => ipcRenderer.invoke('logs:get'),
+  getResourceMetrics: () => ipcRenderer.invoke('system:metrics'),
   clearLogs: () => ipcRenderer.invoke('logs:clear'),
   openLogsFolder: () => ipcRenderer.invoke('logs:open-folder'),
   sendBetaLogs: (note?: string) => ipcRenderer.invoke('logs:send-report', note),

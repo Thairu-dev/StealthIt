@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { Check, Copy, ExternalLink } from 'lucide-react';
 import { getBridge } from '../lib/bridge';
+import { useSmoothText } from '../lib/useSmoothText';
 
 /**
  * Normalizes LaTeX delimiters `\[...\]` and `\(...\)` to `$$...$$` and `$...$`
@@ -143,7 +144,8 @@ export function MarkdownRenderer({
   content,
   streaming = false,
 }: MarkdownRendererProps): React.JSX.Element {
-  const normalizedContent = useMemo(() => preprocessMath(content), [content]);
+  const displayContent = useSmoothText(content, streaming);
+  const normalizedContent = useMemo(() => preprocessMath(displayContent), [displayContent]);
 
   return (
     <div className="stealth-prose break-words">

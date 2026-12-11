@@ -15,6 +15,8 @@ export interface AudioEngineCallbacks {
   onAudioLevel: (level: number) => void;
   onStatus: (status: string) => void;
   onError: (message: string) => void;
+  onBargeIn?: () => void;
+  onTurnEnd?: (speaker: SpeakerRole) => void;
 }
 
 interface ChannelPipeline {
@@ -30,14 +32,60 @@ interface ChannelPipeline {
 export class DualAudioEngine {
   private channels: ChannelPipeline[] = [];
   private running = false;
+  private ttsMuted = false;
   private levelThem = 0;
   private levelYou = 0;
   private rawRmsThem = 0;
   private lastSystemAudioMs = 0;
   private recentSystemTranscripts: Array<{ text: string; timestamp: number }> = [];
+  private ttsEnergyProbe: (() => number) | null = null;
+  private bargeInFrames = 0;
+  private lastBargeInAt = 0;
 
   public isRunning(): boolean {
     return this.running;
+  }
+
+  public setTtsEnergyProbe(probe: (() => number) | null): void {
+    this.ttsEnergyProbe = probe;
+  }
+
+  private checkAcousticBargeIn(
+    speaker: SpeakerRole,
+    rms: number,
+    callbacks: AudioEngineCallbacks
+  ): void {
+    if (speaker !== 'them' || !this.ttsEnergyProbe) return;
+    const ttsRms = this.ttsEnergyProbe();
+    if (ttsRms < 0) {
+      this.bargeInFrames = 0;
+      return;
+    }
+    // External speaker talking during a TTS micro-pause/gap (~250ms sustained)
+    if (ttsRms < 0.008 && rms >= 0.022) {
+      this.bargeInFrames++;
+      const now = Date.now();
+      if (this.bargeInFrames >= 3 && now - this.lastBargeInAt > 1200) {
+        this.lastBargeInAt = now;
+        this.bargeInFrames = 0;
+        callbacks.onBargeIn?.();
+      }
+    } else {
+      this.bargeInFrames = 0;
+    }
+  }
+
+  /**
+   * Temporarily mutes both STT capture channels while StealthIt is speaking
+   * aloud via TTS so WASAPI loopback & mic never transcribe or loop on our own voice.
+   */
+  public setTtsMuted(muted: boolean): void {
+    this.ttsMuted = muted;
+    if (muted) {
+      this.levelThem = 0;
+      this.levelYou = 0;
+      this.rawRmsThem = 0;
+    }
   }
 
   public async start(config: STTConfig, callbacks: AudioEngineCallbacks): Promise<void> {
@@ -180,7 +228,9 @@ export class DualAudioEngine {
         interim_results: 'true',
         smart_format: 'true',
         punctuate: 'true',
-        endpointing: '350',
+        endpointing: '500',
+        utterance_end_ms: '1200',
+        vad_events: 'true',
       });
       if (config.language && config.language !== 'auto') {
         params.set('language', config.language);
@@ -195,9 +245,15 @@ export class DualAudioEngine {
       socket.onmessage = (evt) => {
         try {
           const data = JSON.parse(String(evt.data)) as {
+            type?: string;
             is_final?: boolean;
+            speech_final?: boolean;
             channel?: { alternatives?: Array<{ transcript?: string }> };
           };
+          if (data.type === 'UtteranceEnd') {
+            callbacks.onTurnEnd?.(speaker);
+            return;
+          }
           const transcript = data.channel?.alternatives?.[0]?.transcript?.trim();
           if (!transcript) return;
           const isFinal = Boolean(data.is_final);
@@ -208,6 +264,9 @@ export class DualAudioEngine {
             timestamp: Date.now(),
             isFinal,
           });
+          if (isFinal && data.speech_final) {
+            callbacks.onTurnEnd?.(speaker);
+          }
         } catch {
           // Ignore non-JSON frames
         }
@@ -224,15 +283,37 @@ export class DualAudioEngine {
       }, 8000);
 
       processor.onaudioprocess = (event) => {
-        if (!this.running) return;
+        if (!this.running || this.ttsMuted) return;
         const input = event.inputBuffer.getChannelData(0);
         const rms = computeRms(input);
         this.reportLevel(speaker, rms, callbacks);
+        this.checkAcousticBargeIn(speaker, rms, callbacks);
+
+        const now = Date.now();
+        if (speaker === 'them') {
+          this.rawRmsThem = rms;
+          if (rms >= 0.008) {
+            this.lastSystemAudioMs = now;
+          }
+        }
 
         if (socket.readyState === WebSocket.OPEN) {
           const downsampled = downsampleTo16k(input, audioCtx.sampleRate, 16000);
-          const pcm16 = floatToInt16Pcm(downsampled);
-          socket.send(pcm16.buffer);
+          // Gate laptop mic speaker-bleed when meeting/video audio is actively playing
+          // so Deepgram's `you` channel never duplicates `them` or splits the transcript bubble.
+          const systemRecentlyActive = now - this.lastSystemAudioMs < 1100;
+          const isLikelySpeakerBleed =
+            speaker === 'you' &&
+            systemRecentlyActive &&
+            rms < Math.max(0.05, this.rawRmsThem * 1.25);
+
+          if (isLikelySpeakerBleed) {
+            const silence = new Int16Array(downsampled.length);
+            socket.send(silence.buffer);
+          } else {
+            const pcm16 = floatToInt16Pcm(downsampled);
+            socket.send(pcm16.buffer);
+          }
         }
       };
     } else {
@@ -247,7 +328,7 @@ export class DualAudioEngine {
       let inSpeech = false;
       let silenceStartMs = 0;
       let speechStartMs = 0;
-      const maxUtteranceMs = 15000;
+      const maxUtteranceMs = 7000;
       const minActiveFrames = 3; // ~255ms of actual voice
 
       const flushUtterance = (frames: Float32Array[]): void => {
@@ -293,6 +374,7 @@ export class DualAudioEngine {
               timestamp: nowMs,
               isFinal: true,
             });
+            callbacks.onTurnEnd?.(speaker);
           })
           .catch((err: unknown) => {
             callbacks.onError(
@@ -302,10 +384,23 @@ export class DualAudioEngine {
       };
 
       processor.onaudioprocess = (event) => {
-        if (!this.running) return;
+        if (!this.running || this.ttsMuted) {
+          // Discard any buffered partial utterance when TTS playback starts so we never loop
+          if (this.ttsMuted && (speechFrames.length > 0 || inSpeech)) {
+            speechFrames = [];
+            preSpeechQueue.length = 0;
+            inSpeech = false;
+            activeSpeechFrames = 0;
+            trailingSilenceFrames = 0;
+            peakRms = 0;
+            silenceStartMs = 0;
+          }
+          return;
+        }
         const input = new Float32Array(event.inputBuffer.getChannelData(0));
         const rms = computeRms(input);
         this.reportLevel(speaker, rms, callbacks);
+        this.checkAcousticBargeIn(speaker, rms, callbacks);
 
         const now = Date.now();
         if (speaker === 'them') {

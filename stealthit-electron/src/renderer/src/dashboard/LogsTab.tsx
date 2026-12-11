@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   Bug,
   Check,
   CheckCircle2,
@@ -11,7 +12,13 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import type { AppSettings, LogCategory, LogEntry, LogLevel } from '@shared/types';
+import type {
+  AppSettings,
+  LogCategory,
+  LogEntry,
+  LogLevel,
+  ResourceMetrics,
+} from '@shared/types';
 import { getBridge } from '../lib/bridge';
 
 interface LogsTabProps {
@@ -35,17 +42,31 @@ function formatLogLine(l: LogEntry): string {
   return `[${ts}] [${l.level.toUpperCase()}] [${l.category}] ${l.message}${meta}`;
 }
 
+function formatUptime(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
 export function LogsTab({ settings, onUpdateSettings }: LogsTabProps): React.JSX.Element {
   const bridge = useMemo(() => getBridge(), []);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [metrics, setMetrics] = useState<ResourceMetrics | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [copied, setCopied] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendStatus, setSendStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
   const loadLogs = useCallback(async () => {
-    const next = await bridge.getLogs();
+    const [next, nextMetrics] = await Promise.all([
+      bridge.getLogs(),
+      bridge.getResourceMetrics().catch(() => null),
+    ]);
     setLogs(next);
+    if (nextMetrics) setMetrics(nextMetrics);
   }, [bridge]);
 
   useEffect(() => {
@@ -159,6 +180,58 @@ export function LogsTab({ settings, onUpdateSettings }: LogsTabProps): React.JSX
           </button>
         </div>
       </div>
+
+      {/* Live Resource Monitor */}
+      {metrics && (
+        <div className="rounded-2xl border border-[var(--line)] bg-[var(--surface)] px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-[var(--ink)]">
+              <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>App Resources</span>
+              <span className="font-mono text-[10.5px] font-normal text-[var(--ink-3)]">
+                ({metrics.processCount} procs · up {formatUptime(metrics.uptimeSec)})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+              <span
+                className="rounded-md px-2 py-0.5 font-medium"
+                style={
+                  metrics.totalRamMb >= 600
+                    ? { background: 'var(--red-tint)', color: 'var(--red)' }
+                    : metrics.totalRamMb >= 400
+                      ? { background: 'var(--orange-tint)', color: 'var(--orange)' }
+                      : { background: 'var(--field)', color: 'var(--ink)' }
+                }
+              >
+                RAM {Math.round(metrics.totalRamMb)} MB
+              </span>
+              <span
+                className="rounded-md px-2 py-0.5 font-medium"
+                style={
+                  metrics.totalCpuPercent >= 40
+                    ? { background: 'var(--red-tint)', color: 'var(--red)' }
+                    : metrics.totalCpuPercent >= 25
+                      ? { background: 'var(--orange-tint)', color: 'var(--orange)' }
+                      : { background: 'var(--field)', color: 'var(--ink)' }
+                }
+              >
+                CPU {metrics.totalCpuPercent.toFixed(1)}%
+              </span>
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {metrics.processes.slice(0, 6).map((p) => (
+              <span
+                key={p.pid}
+                className="rounded-md bg-[var(--inset)] px-2 py-0.5 font-mono text-[10px] tabular-nums text-[var(--ink-2)]"
+                title={`PID ${p.pid}`}
+              >
+                {p.type} · {Math.round(p.ramMb)} MB · {p.cpuPercent.toFixed(1)}%
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Beta Diagnostics & Bug Reporting Bar */}
       <div className="space-y-2.5 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-3.5">

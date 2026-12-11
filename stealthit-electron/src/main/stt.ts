@@ -1,4 +1,5 @@
-import type { TranscribeChunkRequest, TranscribeChunkResult } from '@shared/types';
+import type { STTProviderId, TranscribeChunkRequest, TranscribeChunkResult } from '@shared/types';
+import { appFetch, formatNetworkError } from './http';
 import type { LocalStore } from './storage';
 
 const WHISPER_HALLUCINATION_EXACT = new Set([
@@ -282,6 +283,118 @@ export async function transcribeAudioChunk(
       text: '',
       speaker: req.speaker,
       error: friendly,
+    };
+  }
+}
+
+/**
+ * Fetches available transcription models directly from the active STT provider's API.
+ */
+export async function fetchSttModels(
+  store: LocalStore,
+  provider: STTProviderId
+): Promise<{ ok: boolean; models: string[]; error?: string }> {
+  const settings = store.getSettings();
+  try {
+    if (provider === 'deepgram') {
+      const key = store.getSecret('deepgram');
+      if (!key) return { ok: false, models: [], error: 'Add your Deepgram API key first.' };
+      const res = await appFetch('https://api.deepgram.com/v1/models', {
+        headers: { Authorization: `Token ${key}` },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) return { ok: false, models: [], error: `Deepgram HTTP ${res.status}` };
+      const data = (await res.json()) as {
+        stt?: Array<{ canonical_name?: string; name?: string }>;
+      };
+      const names = (data.stt ?? [])
+        .map((m) => (m.canonical_name || m.name || '').trim())
+        .filter(Boolean);
+      const unique = Array.from(new Set(names));
+      // Prioritize nova-3 & nova-2 models at the top
+      unique.sort((a, b) => {
+        const rank = (s: string): number =>
+          s.startsWith('nova-3') ? 0 : s.startsWith('nova-2') ? 1 : s.startsWith('nova') ? 2 : 3;
+        return rank(a) - rank(b) || a.localeCompare(b);
+      });
+      return { ok: true, models: unique };
+    }
+
+    if (provider === 'groq-whisper') {
+      const key = store.getSecret('groq');
+      if (!key) return { ok: false, models: [], error: 'Add your Groq API key first.' };
+      const res = await appFetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) return { ok: false, models: [], error: `Groq HTTP ${res.status}` };
+      const data = (await res.json()) as { data?: Array<{ id?: string }> };
+      const models = (data.data ?? [])
+        .map((m) => m.id ?? '')
+        .filter((id) => /whisper/i.test(id))
+        .sort();
+      return { ok: true, models: Array.from(new Set(models)) };
+    }
+
+    if (provider === 'openai-whisper') {
+      const key = store.getSecret('openai');
+      if (!key) return { ok: false, models: [], error: 'Add your OpenAI API key first.' };
+      const baseUrl = (settings.providers.openai.baseUrl || 'https://api.openai.com/v1').replace(
+        /\/+$/,
+        ''
+      );
+      const res = await appFetch(`${baseUrl}/models`, {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) return { ok: false, models: [], error: `OpenAI HTTP ${res.status}` };
+      const data = (await res.json()) as { data?: Array<{ id?: string }> };
+      const models = (data.data ?? [])
+        .map((m) => m.id ?? '')
+        .filter((id) => /whisper|transcribe/i.test(id))
+        .sort();
+      return { ok: true, models: Array.from(new Set(models)) };
+    }
+
+    if (provider === 'gemini-audio') {
+      const key = store.getSecret('gemini');
+      if (!key) return { ok: false, models: [], error: 'Add your Gemini API key first.' };
+      const baseUrl = (
+        settings.providers.gemini.baseUrl || 'https://generativelanguage.googleapis.com'
+      ).replace(/\/+$/, '');
+      const res = await appFetch(`${baseUrl}/v1beta/models?key=${encodeURIComponent(key)}`, {
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) return { ok: false, models: [], error: `Gemini HTTP ${res.status}` };
+      const data = (await res.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const models = (data.models ?? [])
+        .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+        .map((m) => (m.name ?? '').replace(/^models\//, ''))
+        .filter((id) => /^gemini-/i.test(id) && !/embedding|imagen|veo|tts/i.test(id));
+      return { ok: true, models: Array.from(new Set(models)) };
+    }
+
+    if (provider === 'local-whisper') {
+      const base = (settings.stt.localUrl || 'http://localhost:8000/v1/audio/transcriptions')
+        .replace(/\/v1\/audio\/transcriptions\/?$/i, '')
+        .replace(/\/+$/, '');
+      const res = await appFetch(`${base}/v1/models`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return { ok: false, models: [], error: `Local Whisper HTTP ${res.status}` };
+      const data = (await res.json()) as { data?: Array<{ id?: string }> };
+      const models = (data.data ?? []).map((m) => m.id ?? '').filter(Boolean);
+      return { ok: true, models: Array.from(new Set(models)) };
+    }
+
+    return { ok: false, models: [], error: 'Unsupported STT provider.' };
+  } catch (err) {
+    return {
+      ok: false,
+      models: [],
+      error: formatNetworkError(err, 'Could not fetch transcription models.'),
     };
   }
 }
